@@ -239,7 +239,7 @@ local Runtime = {
 	FrameSplit = { Idle = { 0, 0, 0 }, Held = { 0, 0, 0 }, Drag = { 0, 0, 0 } },
 }
 
-local function Measure(Text: any): Vector2
+local function GetTextSize(Text: any): Vector2
 	return Text.TextBounds / Runtime.Scale
 end
 
@@ -259,7 +259,7 @@ local function Decode(Kind: string, Input: { number }): any
 	return Vec2(Round(Input[1]), Round(Input[2]))
 end
 
-local function Untrack(Entry)
+local function RemoveTrack(Entry)
 	Entry.Dead = true
 	local Map = Runtime.Tracks[Entry.Target]
 	if Map and Map[Entry.Prop] == Entry then
@@ -268,7 +268,7 @@ local function Untrack(Entry)
 	end
 end
 
-local ConnectRender
+local RenderLoop
 
 local function Animate(Target: Instance, Prop: string, Goal: any, Preset: string?, Opts: { [string]: any }?)
 	local Map = Runtime.Tracks[Target]
@@ -289,13 +289,13 @@ local function Animate(Target: Instance, Prop: string, Goal: any, Preset: string
 	Entry.P = Presets[Preset or "Smooth"]
 	Entry.Done = Opts and Opts.Done or nil
 	Entry.Step = Opts and Opts.Step or nil
-	ConnectRender()
+	RenderLoop()
 end
 
 local function Snap(Target: Instance, Prop: string, Value: any)
 	local Map = Runtime.Tracks[Target]
 	local Entry = Map and Map[Prop]
-	if Entry then Untrack(Entry) end
+	if Entry then RemoveTrack(Entry) end
 	Target[Prop] = Value
 end
 
@@ -303,7 +303,7 @@ local function Place(Target: Instance, Prop: string, Value: any, Animated: boole
 	if Animated then Animate(Target, Prop, Value, Preset) else Snap(Target, Prop, Value) end
 end
 
-local function Coefficients(Preset: any, Delta: number): { number }
+local function GetSpring(Preset: any, Delta: number): { number }
 	local Cached = Preset.C
 	if Cached and Preset.Dt == Delta then return Cached end
 	if not Cached then
@@ -323,7 +323,7 @@ local function Coefficients(Preset: any, Delta: number): { number }
 	return Cached
 end
 
-local function StepAnimator(Delta: number)
+local function StepAnimation(Delta: number)
 	Delta = math.min(Delta, 1 / 20)
 	local Index = 1
 	local Active = Runtime.Active
@@ -333,7 +333,7 @@ local function StepAnimator(Delta: number)
 			Active[Index] = Active[#Active]
 			Active[#Active] = nil
 		else
-			local C = Coefficients(Entry.P, Delta)
+			local C = GetSpring(Entry.P, Delta)
 			local X, V, G = Entry.X, Entry.V, Entry.G
 			local Tolerance, Settled = Eps[Entry.Kind], true
 			local VelocityTolerance = Tolerance * Entry.P.W
@@ -349,7 +349,7 @@ local function StepAnimator(Delta: number)
 				Entry.Target[Entry.Prop] = Entry.Goal
 				if Entry.Step then Entry.Step(Entry.Goal) end
 				local Done = Entry.Done
-				Untrack(Entry)
+				RemoveTrack(Entry)
 				Active[Index] = Active[#Active]
 				Active[#Active] = nil
 				if Done then task.spawn(Done) end
@@ -375,11 +375,11 @@ UserInputService.InputEnded:Connect(function(Input: InputObject)
 	if Input.UserInputType == Enum.UserInputType.MouseButton1 then Runtime.MouseDown = false end
 end)
 
-function ConnectRender()
+function RenderLoop()
 	if Runtime.FrameConnection then return end
 	Runtime.FrameConnection = RunService.RenderStepped:Connect(function(Delta: number)
 		local Started = os.clock()
-		if #Runtime.Active > 0 then StepAnimator(Delta) end
+		if #Runtime.Active > 0 then StepAnimation(Delta) end
 		for Job in Runtime.Jobs do Job(Delta) end
 		if next(Runtime.HoverSet) ~= nil then SweepHover() end
 		local Spent = os.clock() - Started
@@ -443,14 +443,14 @@ local function Refresh(Inst: Instance, Preset: string | false?)
 	end
 end
 
-local function ApplyCase(Text: string): string
+local function ChangeCase(Text: string): string
 	if Runtime.Casing == "Lower Case" then return string.lower(Text) end
 	if Runtime.Casing == "Upper Case" or Runtime.Casing == "Bold Case" then return string.upper(Text) end
 	return Text
 end
 
 local FontCache = {}
-local function FontFor(Weight: Enum.FontWeight?): Font
+local function GetFont(Weight: Enum.FontWeight?): Font
 	if Runtime.Casing == "Bold Case" then Weight = Enum.FontWeight.Bold end
 	local Family = Runtime.FontFamily
 	local Cache = FontCache[Family]
@@ -475,15 +475,15 @@ local function SetText(Inst: any, Text: string, Prop: string?)
 		Runtime.Cased[Inst] = Entry
 	end
 	Entry[Prop] = Text
-	Inst[Prop] = ApplyCase(Text)
+	Inst[Prop] = ChangeCase(Text)
 end
 
-local function ApplyTextSettings()
+local function UpdateText()
 	for Inst, Entry in Runtime.Cased do
 		for Prop, Raw in Entry do
-			if Prop == "Text" or Prop == "PlaceholderText" then Inst[Prop] = ApplyCase(Raw) end
+			if Prop == "Text" or Prop == "PlaceholderText" then Inst[Prop] = ChangeCase(Raw) end
 		end
-		Inst.FontFace = FontFor(Entry.Weight)
+		Inst.FontFace = GetFont(Entry.Weight)
 	end
 end
 
@@ -507,7 +507,7 @@ local function Create(Class: string, Props: { [string]: any }?, Parent: Instance
 		if Class ~= "TextButton" then
 			Runtime.Cased[Inst] = {}
 		end
-		Inst.FontFace = FontFor(nil)
+		Inst.FontFace = GetFont(nil)
 		Inst.TextSize = 13
 		Inst.TextXAlignment = Enum.TextXAlignment.Left
 		Inst.TextYAlignment = Enum.TextYAlignment.Top
@@ -521,7 +521,7 @@ local function Create(Class: string, Props: { [string]: any }?, Parent: Instance
 			elseif Key == "Border" then Border = Value
 			elseif Key == "Weight" then
 				Runtime.Cased[Inst].Weight = Value
-				Inst.FontFace = FontFor(Value)
+				Inst.FontFace = GetFont(Value)
 			elseif (Key == "Text" and Class ~= "TextBox" or Key == "PlaceholderText") and TextClasses[Class] then
 				SetText(Inst, Value, Key)
 			else
@@ -567,7 +567,7 @@ local function CreateCenteredLabel(Parent: Instance, Width: number, Options: { [
 	local BaseY, RowHeight = Text.Position.Y.Offset, Options.RowH or Metrics.Row
 	local function Fit()
 		Text.Size = Offset(Width - 12, RowHeight - 1)
-		Text.Position = Offset(Floor((Width - math.min(math.ceil(Measure(Text).X), Width - 12)) / 2), BaseY)
+		Text.Position = Offset(Floor((Width - math.min(math.ceil(GetTextSize(Text).X), Width - 12)) / 2), BaseY)
 	end
 	Text:GetPropertyChangedSignal("TextBounds"):Connect(Fit)
 	Fit()
@@ -651,13 +651,13 @@ local function Fire(Callback: (() -> any)?, ...: any)
 	task.spawn(pcall, Callback, ...)
 end
 
-local function CurrentArgs(Object: any): any
+local function GetArgs(Object: any): any
 	if Object.Swatch then return Object.Value, Object.Alpha end
 	if Object.Chip then return Object.Key, Object.Mode end
 	return Object.Value
 end
 
-local function DropListener(Connection: any)
+local function RemoveListener(Connection: any)
 	if not Connection.Connected then return end
 	Connection.Connected = false
 	local List = Connection.List
@@ -665,17 +665,17 @@ local function DropListener(Connection: any)
 	if At then table.remove(List, At) end
 end
 
-local function NewListener(List: { any }, Fn: (() -> any), FireNow: boolean?): any
-	local Connection = { Fn = Fn, Connected = true, List = List, FireNow = FireNow == true, Disconnect = DropListener }
+local function CreateListener(List: { any }, Fn: (() -> any), FireNow: boolean?): any
+	local Connection = { Fn = Fn, Connected = true, List = List, FireNow = FireNow == true, Disconnect = RemoveListener }
 	table.insert(List, Connection)
 	return Connection
 end
 
-local function AddListeners(Object: any)
+local function BindListeners(Object: any)
 	Object.Listeners = {}
 	function Object:OnChanged(Fn: (() -> any), FireNow: boolean?)
-		local Connection = NewListener(Object.Listeners, Fn, FireNow)
-		if FireNow then Fire(Fn, CurrentArgs(Object)) end
+		local Connection = CreateListener(Object.Listeners, Fn, FireNow)
+		if FireNow then Fire(Fn, GetArgs(Object)) end
 		return Connection
 	end
 end
@@ -687,7 +687,7 @@ local function Changed(Object: any, ...: any)
 	end
 end
 
-local function ClaimFlag(Win: any, Flag: string, Object: any)
+local function TakeFlag(Win: any, Flag: string, Object: any)
 	local Queued = Win.PendingFlags and Win.PendingFlags[Flag]
 	if not Queued then return end
 	Win.PendingFlags[Flag] = nil
@@ -695,7 +695,7 @@ local function ClaimFlag(Win: any, Flag: string, Object: any)
 		if Connection.Connected then
 			Connection.List = Object.Listeners
 			table.insert(Object.Listeners, Connection)
-			if Connection.FireNow then Fire(Connection.Fn, CurrentArgs(Object)) end
+			if Connection.FireNow then Fire(Connection.Fn, GetArgs(Object)) end
 		end
 	end
 end
@@ -708,50 +708,50 @@ local function IsClick(Input: InputObject): boolean
 	return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
 end
 
-local function MousePos(): Vector2
+local function GetMousePos(): Vector2
 	local Location = UserInputService:GetMouseLocation()
 	if Runtime.ScreenRef then return Location + Runtime.ScreenRef.AbsolutePosition end
 	return Location
 end
 
-local function ToLayer(Point: Vector2): Vector2
+local function GetLayer(Point: Vector2): Vector2
 	if Runtime.ScreenRef then return (Point - Runtime.ScreenRef.AbsolutePosition) / Runtime.Scale end
 	return Point
 end
 
-local function Inside(Frame: GuiObject, Point: Vector2, Margin: number?): boolean
+local function PointInside(Frame: GuiObject, Point: Vector2, Margin: number?): boolean
 	Margin = Margin or 0
 	local Position, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
 	return Point.X >= Position.X - Margin and Point.X <= Position.X + Size.X + Margin and Point.Y >= Position.Y - Margin and Point.Y <= Position.Y + Size.Y + Margin
 end
 
-local function BeginDrag(OnMove: ((Vector2) -> ())?, OnEnd: ((Vector2) -> ())?, OnFrame: ((Vector2, number) -> ())?)
+local function StartDrag(OnMove: ((Vector2) -> ())?, OnEnd: ((Vector2) -> ())?, OnFrame: ((Vector2, number) -> ())?)
 	Runtime.DragDepth += 1
 	local Last
-	local function Job(Delta: number)
-		local Point = MousePos()
+	local function DragStep(Delta: number)
+		local Point = GetMousePos()
 		if not Last or Point ~= Last then
 			Last = Point
 			if OnMove then OnMove(Point) end
 		end
 		if OnFrame then OnFrame(Point, Delta) end
 	end
-	Runtime.Jobs[Job] = true
-	ConnectRender()
+	Runtime.Jobs[DragStep] = true
+	RenderLoop()
 	local Ended
 	Ended = UserInputService.InputEnded:Connect(function(Input: InputObject)
 		if IsClick(Input) then
 			Ended:Disconnect()
-			Runtime.Jobs[Job] = nil
+			Runtime.Jobs[DragStep] = nil
 			Runtime.DragDepth = math.max(0, Runtime.DragDepth - 1)
-			local Point = MousePos()
+			local Point = GetMousePos()
 			if OnMove and Point ~= Last then OnMove(Point) end
 			if OnEnd then OnEnd(Point) end
 		end
 	end)
 end
 
-local function IsShown(Inst: Instance): boolean
+local function IsVisible(Inst: Instance): boolean
 	local Node: Instance? = Inst
 	while Node and Node:IsA("GuiObject") do
 		if not Node.Visible then return false end
@@ -760,26 +760,26 @@ local function IsShown(Inst: Instance): boolean
 	return true
 end
 
-local function Covered(Inst: Instance, Point: Vector2): boolean
+local function IsCovered(Inst: Instance, Point: Vector2): boolean
 	local Win = Runtime.Focus
 	if not Win then return false end
 	local Dropdown = Win.OpenDropdown
 	if Dropdown then
 		if Inst:IsDescendantOf(Dropdown.Panel) then return false end
-		if Inside(Dropdown.Panel, Point) then return true end
+		if PointInside(Dropdown.Panel, Point) then return true end
 	end
 	local Popup = Win.ActivePopup
-	if Popup and Inside(Popup.Frame, Point) then
+	if Popup and PointInside(Popup.Frame, Point) then
 		if not Inst:IsDescendantOf(Popup.Frame) then return true end
 	else
 		local Shown = Win.ShownPanel
-		if Shown and Inside(Shown.Frame, Point) and not Inst:IsDescendantOf(Shown.Frame) then return true end
+		if Shown and PointInside(Shown.Frame, Point) and not Inst:IsDescendantOf(Shown.Frame) then return true end
 	end
 	if Win.Search and Win.Search.Open and not Inst:IsDescendantOf(Win.Search.Overlay) then return true end
 	return false
 end
 
-local function Hoverable(Inst: GuiObject, OnEnter: () -> (), OnLeave: () -> ())
+local function CanHover(Inst: GuiObject, OnEnter: () -> (), OnLeave: () -> ())
 	local Entered = false
 	local function Leave()
 		if not Entered then return end
@@ -788,10 +788,10 @@ local function Hoverable(Inst: GuiObject, OnEnter: () -> (), OnLeave: () -> ())
 		OnLeave()
 	end
 	Inst.MouseEnter:Connect(function()
-		if Entered or Covered(Inst, MousePos()) then return end
+		if Entered or IsCovered(Inst, GetMousePos()) then return end
 		Entered = true
 		Runtime.HoverSet[Inst] = Leave
-		ConnectRender()
+		RenderLoop()
 		OnEnter()
 	end)
 	Inst.MouseLeave:Connect(Leave)
@@ -800,9 +800,9 @@ end
 
 SweepHover = function()
 	if next(Runtime.HoverSet) == nil then return end
-	local Point = MousePos()
+	local Point = GetMousePos()
 	for Inst, Leave in Runtime.HoverSet do
-		if not Inside(Inst, Point) or not IsShown(Inst) or Covered(Inst, Point) then Leave() end
+		if not PointInside(Inst, Point) or not IsVisible(Inst) or IsCovered(Inst, Point) then Leave() end
 	end
 end
 
@@ -835,7 +835,7 @@ local function GetFade(Root: Instance): { any }
 	return Entries
 end
 
-function Fader:ApplyFade(Alpha: number)
+function Fader:SetFade(Alpha: number)
 	local Entries = self.Entries
 	if not Entries then return end
 	for _, Entry in Entries do
@@ -847,11 +847,11 @@ function Fader:Show(OnDone: (() -> ())?, Preset: string?)
 	if not self.Entries then
 		self.Entries = GetFade(self.Root)
 		self.Alpha = 0
-		self:ApplyFade(0)
+		self:SetFade(0)
 	end
 	self.Root.Visible = true
 	Animate(self, "Alpha", 1, Preset or "Smooth", {
-		Step = function(Value: number) self:ApplyFade(Value) end,
+		Step = function(Value: number) self:SetFade(Value) end,
 		Done = function()
 			self.Entries = nil
 			if OnDone then OnDone() end
@@ -865,10 +865,10 @@ function Fader:Hide(OnDone: (() -> ())?, Preset: string?)
 		self.Alpha = 1
 	end
 	Animate(self, "Alpha", 0, Preset or "Fast", {
-		Step = function(Value: number) self:ApplyFade(Value) end,
+		Step = function(Value: number) self:SetFade(Value) end,
 		Done = function()
 			self.Root.Visible = false
-			self:ApplyFade(1)
+			self:SetFade(1)
 			self.Entries = nil
 			if OnDone then OnDone() end
 		end,
@@ -954,7 +954,7 @@ local IconFiles = { Provider = "Immortal Project/molto-lucide.lua", Sheet = "Imm
 local IconProviderUrl, IconSheetUrl = "https://molto.pages.dev/providers/lucide.lua", "https://molto.pages.dev/spritesheets/lucide/%d.png"
 local IconMap, IconSheets, IconSheetTried = nil, {}, {}
 
-local function LoadIconMap(): { [string]: any }?
+local function LoadIcons(): { [string]: any }?
 	if IconMap then return IconMap end
 	if not (Support.LoadString and Support.ReadFile and Support.IsFile) then return nil end
 	local Text = Support.ReadText(IconFiles.Provider)
@@ -1003,7 +1003,7 @@ local function GetIconSheet(Sheet: number): string?
 end
 
 local function FindIcon(Name: string): (string?, Vector2?, Vector2?)
-	local Map = LoadIconMap()
+	local Map = LoadIcons()
 	local Rect = Map and Map[IconAliases[Name] or Name]
 	if not Rect then return nil end
 	local Url = GetIconSheet(Rect[1])
@@ -1013,7 +1013,7 @@ end
 
 local function HasIcon(Name: string): boolean
 	if IconAliases[Name] then return true end
-	local Map = LoadIconMap()
+	local Map = LoadIcons()
 	return Map ~= nil and Map[Name] ~= nil
 end
 
@@ -1047,7 +1047,7 @@ local White = Color3.new(1, 1, 1)
 local LogoFile, LogoUrl = "ImmortalLogo.png", "https://raw.githubusercontent.com/Dev-WangLin/Library/main/Logo.png"
 local CachedLogo: string? = nil
 
-local function DefaultLogo(): string
+local function GetDefaultLogo(): string
 	if CachedLogo then return CachedLogo end
 	if not (Support.GetCustomAsset and Support.IsFile and Support.WriteFile) then return "logo" end
 	local Checked, Exists = pcall(Support.IsFile, LogoFile)
@@ -1064,22 +1064,22 @@ local function DefaultLogo(): string
 	return CachedLogo
 end
 
-local function LogoSource(Logo: any): string
+local function GetLogo(Logo: any): string
 	if type(Logo) == "number" or (type(Logo) == "string" and string.match(Logo, "^%d+$")) then
 		return "rbxassetid://" .. Logo
 	end
-	return Logo or DefaultLogo()
+	return Logo or GetDefaultLogo()
 end
 
 local function CreateLogo(Win: any, Parent: Instance, Size: number, Position: UDim2): any
-	local Source = LogoSource(Win.Logo)
+	local Source = GetLogo(Win.Logo)
 	local IsImage = string.match(Source, "^rbx%a+://") ~= nil
 	if not IsImage and not HasIcon(Source) then Source = "logo" end
 	local Color = (IsImage and not Win.TintLogo) and function() return White end or "Accent"
 	return CreateIcon(Parent, Source, Size, Color, "Background", { Position = Position })
 end
 
-local function Interactive(Target: GuiObject, Base: string, Hover: string?, Press: string?, Handle: GuiObject?): any
+local function SetInteractive(Target: GuiObject, Base: string, Hover: string?, Press: string?, Handle: GuiObject?): any
 	local State = { Hover = false, Press = false }
 	local Source = Handle or Target
 	Bind(Target, "BackgroundColor3", function()
@@ -1087,7 +1087,7 @@ local function Interactive(Target: GuiObject, Base: string, Hover: string?, Pres
 		if State.Hover then return Runtime.Current[Hover or "HoveredElement"] end
 		return Runtime.Current[Base]
 	end)
-	Hoverable(Source, function()
+	CanHover(Source, function()
 		State.Hover = true
 		Refresh(Target)
 	end, function()
@@ -1137,7 +1137,7 @@ end
 
 local function FitChip(Chip: Frame, Text: TextLabel, Minimum: number?, OnFit: ((number) -> ())?): ((number) -> (), () -> ())
 	local Height = Chip.Size.Y.Offset
-	local function Apply(Bounds: number): number
+	local function SetBounds(Bounds: number): number
 		local Width = math.max((Minimum or 2) - 2, Bounds + 8)
 		Chip.Size = Offset(Width, Height)
 		Text.Position = Offset(Floor((Width - Bounds) / 2), Text.Position.Y.Offset)
@@ -1145,17 +1145,17 @@ local function FitChip(Chip: Frame, Text: TextLabel, Minimum: number?, OnFit: ((
 		return Width
 	end
 	local function Fit()
-		Apply(math.ceil(Measure(Text).X))
+		SetBounds(math.ceil(GetTextSize(Text).X))
 	end
 	Text:GetPropertyChangedSignal("TextBounds"):Connect(Fit)
 	Fit()
-	return Apply, Fit
+	return SetBounds, Fit
 end
 
-local function CreateEditable(Chip: Frame, Text: TextLabel, Read: () -> string, Write: (number) -> (), Apply: (number) -> number, Fit: () -> ())
+local function CreateEditor(Chip: Frame, Text: TextLabel, Read: () -> string, Write: (number) -> (), SetBounds: (number) -> number, Fit: () -> ())
 	local Height = Chip.Size.Y.Offset
 	local Hit = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, Chip)
-	Interactive(Chip, "Element", nil, nil, Hit)
+	SetInteractive(Chip, "Element", nil, nil, Hit)
 	local Editing = false
 	local Stroke = Chip:FindFirstChildOfClass("UIStroke")
 	Bind(Stroke, "Color", function()
@@ -1166,7 +1166,7 @@ local function CreateEditable(Chip: Frame, Text: TextLabel, Read: () -> string, 
 		Position = Offset(4, 0), Size = Dim2(1, -8, 0, Height - 1),
 	}, Chip)
 	Box:GetPropertyChangedSignal("Text"):Connect(function()
-		if Editing then Apply(math.ceil(Measure(Box).X)) end
+		if Editing then SetBounds(math.ceil(GetTextSize(Box).X)) end
 	end)
 	Hit.MouseButton1Click:Connect(function()
 		Editing = true
@@ -1188,7 +1188,7 @@ local function CreateEditable(Chip: Frame, Text: TextLabel, Read: () -> string, 
 	end)
 end
 
-local function WrapMeter(Body: TextLabel): TextLabel
+local function CreateMeter(Body: TextLabel): TextLabel
 	local Meter = Create("TextLabel", {
 		TextSize = Body.TextSize, TextWrapped = true, TextTransparency = 1, Text = "",
 		Position = Body.Position, Size = Dim2(1, 0, 0, 2000),
@@ -1201,7 +1201,7 @@ local function WrapMeter(Body: TextLabel): TextLabel
 	return Meter
 end
 
-local function SetWrapped(Body: TextLabel, Meter: TextLabel, Text: string)
+local function SetMeterText(Body: TextLabel, Meter: TextLabel, Text: string)
 	SetText(Body, Text)
 	SetText(Meter, Text)
 end
@@ -1281,7 +1281,7 @@ function Section:Layout(Animated: boolean?)
 	if self.Column then self.Column:Layout(Animated) end
 end
 
-local function TurnChevron(Icon: any, Degrees: number)
+local function SetChevron(Icon: any, Degrees: number)
 	if Icon.Image then
 		Icon.Image.Rotation = Degrees
 		return
@@ -1303,16 +1303,16 @@ function Section:SetCollapsed(Collapsed: boolean, Animated: boolean?)
 	if Collapsed == (self.Collapsed == true) then return end
 	self.Collapsed = Collapsed
 	if self.CollapseFlag then self.CollapseFlag.Value = Collapsed end
-	if Collapsed then self.Window:CloseFloating() end
+	if Collapsed then self.Window:ClosePopups() end
 	local Chevron = self.Chevron
 	if Chevron then
 		self.ChevronAngle = self.ChevronAngle or 0
 		local Goal = Collapsed and -90 or 0
 		if Animated == false then
 			Snap(self, "ChevronAngle", Goal)
-			TurnChevron(Chevron, Goal)
+			SetChevron(Chevron, Goal)
 		else
-			Animate(self, "ChevronAngle", Goal, "Smooth", { Step = function(Value: number) TurnChevron(Chevron, Value) end })
+			Animate(self, "ChevronAngle", Goal, "Smooth", { Step = function(Value: number) SetChevron(Chevron, Value) end })
 		end
 	end
 	self:Layout(Animated ~= false)
@@ -1327,7 +1327,7 @@ function Section:CreateItem(Height: number, Kind: string, Name: string?, Indexed
 	return Item
 end
 
-local function LayoutSlots(Item: any)
+local function PlaceSlots(Item: any)
 	local X = 0
 	for _, Slot in Item.Slots do
 		X += Slot.Gap
@@ -1341,25 +1341,25 @@ local function AddSlot(Item: any, Frame: GuiObject, Width: number, Height: numbe
 	local Slot = { Frame = Frame, Width = Width, Height = Height, Gap = #Item.Slots == 0 and 0 or Gap }
 	Frame.AnchorPoint = Vec2(1, 0)
 	table.insert(Item.Slots, Slot)
-	LayoutSlots(Item)
+	PlaceSlots(Item)
 	return Slot
 end
 
-local function AttachKeybind(SectionRef: any, Item: any, Options: { [string]: any }): any
+local function AddKeybind(SectionRef: any, Item: any, Options: { [string]: any }): any
 	local Win = SectionRef.Window
 	local Object: any = {
 		Owner = Item, Key = Options.Key, Mode = Options.Mode or "Toggle", Listening = false,
 		OnPress = Options.OnPress, OnRelease = Options.OnRelease, Name = Options.Name,
 	}
-	AddListeners(Object)
+	BindListeners(Object)
 	local Chip, Text = CreateChip(Item.Frame, KeyName(Object.Key))
 	local Button = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, Chip)
 	local Slot = AddSlot(Item, Chip, 18, Metrics.ChipH, Metrics.Gap)
 	FitChip(Chip, Text, 18, function(Width: number)
 		Slot.Width = Width
-		LayoutSlots(Item)
+		PlaceSlots(Item)
 	end)
-	Interactive(Chip, "Element", nil, nil, Button)
+	SetInteractive(Chip, "Element", nil, nil, Button)
 	Bind(Text, "TextColor3", function()
 		if Object.Listening then return Runtime.Current.Accent end
 		return Runtime.Current.InactiveText
@@ -1385,13 +1385,13 @@ local function AttachKeybind(SectionRef: any, Item: any, Options: { [string]: an
 	return Object
 end
 
-local function AttachColor(SectionRef: any, Item: any, Options: { [string]: any }): any
+local function AddColor(SectionRef: any, Item: any, Options: { [string]: any }): any
 	local Win = SectionRef.Window
 	local Color: any = {
 		Value = Options.Default or Color3.new(1, 1, 1), Alpha = Options.Alpha or 0, Animation = "None",
 		Callback = Options.Callback, Flag = Options.Flag,
 	}
-	AddListeners(Color)
+	BindListeners(Color)
 	local Swatch = Create("TextButton", {
 		Size = Offset(Metrics.Swatch - 2, Metrics.Swatch - 2), Radius = Metrics.Radius, BackgroundTransparency = 0,
 		BackgroundColor3 = Color.Value, Border = "Outline",
@@ -1410,13 +1410,13 @@ local function AttachColor(SectionRef: any, Item: any, Options: { [string]: any 
 	return Color
 end
 
-local function AddInlineControls(SectionRef: any, Item: any, Options: { [string]: any }, Name: string?): (any, any)
+local function AddControls(SectionRef: any, Item: any, Options: { [string]: any }, Name: string?): (any, any)
 	local Keybind, Color
 	if Options.Color then
-		Color = AttachColor(SectionRef, Item, { Default = Options.Color, Alpha = Options.ColorAlpha, Callback = Options.ColorCallback })
+		Color = AddColor(SectionRef, Item, { Default = Options.Color, Alpha = Options.ColorAlpha, Callback = Options.ColorCallback })
 	end
 	if Options.Keybind ~= nil then
-		Keybind = AttachKeybind(SectionRef, Item, { Key = Options.Keybind, Mode = Options.KeybindMode, Name = Options.KeybindName or Name })
+		Keybind = AddKeybind(SectionRef, Item, { Key = Options.Keybind, Mode = Options.KeybindMode, Name = Options.KeybindName or Name })
 	end
 	return Keybind, Color
 end
@@ -1424,7 +1424,7 @@ end
 local function Register(SectionRef: any, Object: any, Options: { [string]: any }, Item: any): string?
 	local Win = SectionRef.Window
 	Win.FlagOwners[Item] = Object
-	if not Object.Listeners then AddListeners(Object) end
+	if not Object.Listeners then BindListeners(Object) end
 	if Options.NoSave then return nil end
 	local Prefix = SectionRef.FlagPrefix or (SectionRef.Tab.Name .. "/" .. SectionRef.Name)
 	local Base = Options.Flag or (Prefix .. "/" .. tostring(Options.Name or Item.Kind))
@@ -1435,20 +1435,20 @@ local function Register(SectionRef: any, Object: any, Options: { [string]: any }
 	end
 	Win.Flags[Flag] = Object
 	Object.Flag = Flag
-	ClaimFlag(Win, Flag, Object)
+	TakeFlag(Win, Flag, Object)
 	return Flag
 end
 
-local function AddDescription(SectionRef: any, Item: any, Object: any, Text: string?)
+local function AddDesc(SectionRef: any, Item: any, Object: any, Text: string?)
 	if Text == nil or Text == "" then return end
 	local RowHeight = Item.Height
 	local Body = Create("TextLabel", {
 		Fg = "InactiveText", TextSize = DescSize, TextWrapped = true, Text = Text,
 		Position = Offset(0, RowHeight + DescGap), Size = Dim2(1, 0, 0, DescSize + 2),
 	}, Item.Frame)
-	local Meter = WrapMeter(Body)
+	local Meter = CreateMeter(Body)
 	local function Fit()
-		local TextHeight = math.max(math.ceil(Measure(Meter).Y), DescSize + 2)
+		local TextHeight = math.max(math.ceil(GetTextSize(Meter).Y), DescSize + 2)
 		Body.Size = Dim2(1, 0, 0, TextHeight)
 		local Height = RowHeight + DescGap + TextHeight
 		if Height ~= Item.Height then
@@ -1462,19 +1462,19 @@ local function AddDescription(SectionRef: any, Item: any, Object: any, Text: str
 	Fit()
 	Object.Description = Body
 	function Object:SetDescription(Value: string)
-		SetWrapped(Body, Meter, Value)
+		SetMeterText(Body, Meter, Value)
 		Fit()
 	end
 end
 
-local function ElementPanel(SectionRef: any, Owner: any, Item: any, Name: string, Settings: any): any
+local function CreatePanel(SectionRef: any, Owner: any, Item: any, Name: string, Settings: any): any
 	if Owner.Panel then return Owner.Panel end
 	if SectionRef.IsPanel then error("Immortal Project: settings panels can't hold settings panels of their own", 3) end
 	local Win = SectionRef.Window
 	local Hovering = false
 	local Panel
 	local MaxWidth = type(Settings) == "table" and Settings.Width or PanelWidth
-	local function Width(): number
+	local function GetWidth(): number
 		return Floor(math.min(Win.ColumnW, MaxWidth))
 	end
 	local Cog = Create("TextButton", { Name = "Settings", Size = Offset(14, 14), ZIndex = 2 }, Item.Frame)
@@ -1484,7 +1484,7 @@ local function ElementPanel(SectionRef: any, Owner: any, Item: any, Name: string
 	end, "Inline", { ZIndex = 2 })
 	AddSlot(Item, Cog, 14, 14, Metrics.Gap - 2)
 
-	local Wrapper = Create("Frame", { Name = "ElementSettings", Size = Offset(Width(), 10), Visible = false, Active = true }, Win.Panels)
+	local Wrapper = Create("Frame", { Name = "ElementSettings", Size = Offset(GetWidth(), 10), Visible = false, Active = true }, Win.Panels)
 	local Content = Create("Frame", { Size = Dim2(1, 0, 1, 0) }, Wrapper)
 	local Card = Create("TextButton", { Bg = "Background", Position = Offset(1, 1), Size = Dim2(1, -2, 0, 0), Radius = Metrics.PopupRadius, Border = "Outline" }, Content)
 	AddShadow(Card, "Large")
@@ -1497,17 +1497,17 @@ local function ElementPanel(SectionRef: any, Owner: any, Item: any, Name: string
 		IsPanel = true, Owner = Owner, OwnerItem = Item, OwnerSection = SectionRef, Frame = Wrapper, Cog = Cog, Slide = 0,
 		FlagPrefix = Owner.Flag or (SectionRef.Tab.Name .. "/" .. SectionRef.Name .. "/" .. tostring(Name)),
 	}, Section)
-	Panel.Column = { Layout = function() Wrapper.Size = Offset(Width(), Panel.TotalH) end }
+	Panel.Column = { Layout = function() Wrapper.Size = Offset(GetWidth(), Panel.TotalH) end }
 	Panel.Fader = CreateGroupFader(Wrapper, Content, 16)
 	function Panel:CreateItem(...: any): any
 		local Entry = Section.CreateItem(Panel, ...)
 		Entry.Group = Name
-		Entry.CellWidth = Width() - Metrics.Pad * 2
+		Entry.CellWidth = GetWidth() - Metrics.Pad * 2
 		return Entry
 	end
 
 	function Panel.Follow()
-		local P, S = ToLayer(Cog.AbsolutePosition), Cog.AbsoluteSize / Runtime.Scale
+		local P, S = GetLayer(Cog.AbsolutePosition), Cog.AbsoluteSize / Runtime.Scale
 		local Viewport, Size = Win.Screen.AbsoluteSize / Runtime.Scale, Wrapper.AbsoluteSize / Runtime.Scale
 		local Below = Vec2(P.X - 8, P.Y + S.Y + Metrics.Pad)
 		local Y = Below.Y
@@ -1521,8 +1521,8 @@ local function ElementPanel(SectionRef: any, Owner: any, Item: any, Name: string
 		if Wrapper.Position ~= Goal then Wrapper.Position = Goal end
 	end
 
-	function Panel.InView(): boolean
-		if not IsShown(Cog) then return false end
+	function Panel.IsInView(): boolean
+		if not IsVisible(Cog) then return false end
 		local ColumnRef = SectionRef.Column
 		local Scroll = ColumnRef and ColumnRef.Scroll
 		if not Scroll then return true end
@@ -1530,23 +1530,23 @@ local function ElementPanel(SectionRef: any, Owner: any, Item: any, Name: string
 		return Y + Cog.AbsoluteSize.Y > Top and Y < Top + Scroll.AbsoluteSize.Y
 	end
 
-	function Panel.Paint()
+	function Panel.Draw()
 		CogIcon.Update("Fast")
 	end
 
-	Hoverable(Cog, function()
+	CanHover(Cog, function()
 		Hovering = true
-		Panel.Paint()
+		Panel.Draw()
 	end, function()
 		Hovering = false
-		Panel.Paint()
+		Panel.Draw()
 	end)
 	Cog.MouseButton1Click:Connect(function()
 		if Win.ShownPanel == Panel then Win:CloseSettings() else Win:OpenSettings(Panel) end
 	end)
 	table.insert(Win.ResizeJobs, function()
-		Wrapper.Size = Offset(Width(), Panel.TotalH)
-		for _, Entry in Panel.Items do Entry.CellWidth = Width() - Metrics.Pad * 2 end
+		Wrapper.Size = Offset(GetWidth(), Panel.TotalH)
+		for _, Entry in Panel.Items do Entry.CellWidth = GetWidth() - Metrics.Pad * 2 end
 	end)
 	Panel:Layout(false)
 	Owner.Panel = Panel
@@ -1587,7 +1587,7 @@ function Section:Toggle(Options: { [string]: any }): any
 		Refresh(Knob, Preset)
 		Refresh(Text, Preset)
 	end
-	local function SyncHotkey()
+	local function UpdateHotkey()
 		if Toggle.Keybind then Win:SetHotkeyActive(Toggle.Keybind, Toggle.Value) end
 	end
 
@@ -1596,11 +1596,11 @@ function Section:Toggle(Options: { [string]: any }): any
 		if Value == Toggle.Value then return end
 		Toggle.Value = Value
 		Render(true)
-		SyncHotkey()
+		UpdateHotkey()
 		if not Silent then Changed(Toggle, Value) end
 	end
 
-	Hoverable(Hit, function()
+	CanHover(Hit, function()
 		Hovering = true
 		Refresh(Text)
 	end, function()
@@ -1611,7 +1611,7 @@ function Section:Toggle(Options: { [string]: any }): any
 
 	local HotkeyName = Options.KeybindName or (Name == "Enabled" and self.Name) or Name
 	Options.KeybindName = HotkeyName
-	Toggle.Keybind, Toggle.Color = AddInlineControls(self, Item, Options, HotkeyName)
+	Toggle.Keybind, Toggle.Color = AddControls(self, Item, Options, HotkeyName)
 	if Toggle.Keybind then
 		Toggle.Keybind.OnPress = function()
 			if Toggle.Keybind.Mode == "Hold" then Toggle:Set(true) else Toggle:Set(not Toggle.Value) end
@@ -1619,22 +1619,22 @@ function Section:Toggle(Options: { [string]: any }): any
 		Toggle.Keybind.OnRelease = function()
 			if Toggle.Keybind.Mode == "Hold" then Toggle:Set(false) end
 		end
-		Toggle.Keybind.OnKeyChanged = SyncHotkey
+		Toggle.Keybind.OnKeyChanged = UpdateHotkey
 	end
 	Render(false)
-	SyncHotkey()
-	AddDescription(self, Item, Toggle, Options.Description)
+	UpdateHotkey()
+	AddDesc(self, Item, Toggle, Options.Description)
 	local Flag = Register(self, Toggle, Options, Item)
 	if Flag and Toggle.Keybind then
 		Win.Flags[Flag .. "/Key"] = Toggle.Keybind
-		ClaimFlag(Win, Flag .. "/Key", Toggle.Keybind)
+		TakeFlag(Win, Flag .. "/Key", Toggle.Keybind)
 	end
 	if Flag and Toggle.Color then
 		Win.Flags[Flag .. "/Color"] = Toggle.Color
-		ClaimFlag(Win, Flag .. "/Color", Toggle.Color)
+		TakeFlag(Win, Flag .. "/Color", Toggle.Color)
 	end
 	function Toggle:Settings(Settings: any)
-		return ElementPanel(SectionRef, Toggle, Item, Name, Settings)
+		return CreatePanel(SectionRef, Toggle, Item, Name, Settings)
 	end
 	if type(Options.Settings) == "function" then Options.Settings(Toggle:Settings()) end
 	return Toggle
@@ -1647,11 +1647,11 @@ function Section:Label(Options: { [string]: any }): any
 	Item.Label = Text
 	local Object: any = { Item = Item, Instance = Text }
 	function Object:Set(Value: string) SetText(Text, Value) end
-	Object.Keybind, Object.Color = AddInlineControls(self, Item, Options, Name)
-	AddDescription(self, Item, Object, Options.Description)
+	Object.Keybind, Object.Color = AddControls(self, Item, Options, Name)
+	AddDesc(self, Item, Object, Options.Description)
 	local SectionRef = self
 	function Object:Settings(Settings: any)
-		return ElementPanel(SectionRef, Object, Item, Name, Settings)
+		return CreatePanel(SectionRef, Object, Item, Name, Settings)
 	end
 	if type(Options.Settings) == "function" then Options.Settings(Object:Settings()) end
 	return Object
@@ -1670,7 +1670,7 @@ function Section:Divider(Options: any): any
 		local Text = CreateLabel(Item.Frame, { Text = Caption, Fg = "InactiveText", Weight = Enum.FontWeight.SemiBold })
 		Object.Instance = Text
 		local function Fit()
-			local Left = math.ceil(Measure(Text).X) + Metrics.Gap + 2
+			local Left = math.ceil(GetTextSize(Text).X) + Metrics.Gap + 2
 			Text.Size = Offset(Left, Metrics.Row - 1)
 			Bar.Position = Offset(Left + 1, BarY + 1)
 			Bar.Size = Dim2(1, -Left - 2, 0, Metrics.DividerH - 2)
@@ -1688,9 +1688,9 @@ end
 function Section:Keybind(Options: { [string]: any }): any
 	local Item = self:CreateItem(Metrics.Row, "Keybind", Options.Name)
 	Item.Label = CreateLabel(Item.Frame, { Text = Options.Name, Truncate = Enum.TextTruncate.AtEnd })
-	local Object = AttachKeybind(self, Item, { Key = Options.Default, Mode = Options.Mode, Name = Options.Name, OnPress = Options.Callback })
+	local Object = AddKeybind(self, Item, { Key = Options.Default, Mode = Options.Mode, Name = Options.Name, OnPress = Options.Callback })
 	Object.Item = Item
-	AddDescription(self, Item, Object, Options.Description)
+	AddDesc(self, Item, Object, Options.Description)
 	Register(self, Object, Options, Item)
 	return Object
 end
@@ -1698,9 +1698,9 @@ end
 function Section:Colorpicker(Options: { [string]: any }): any
 	local Item = self:CreateItem(Metrics.Row, "Colorpicker", Options.Name, Options.Indexed)
 	Item.Label = CreateLabel(Item.Frame, { Text = Options.Name, Truncate = Enum.TextTruncate.AtEnd })
-	local Object = AttachColor(self, Item, Options)
+	local Object = AddColor(self, Item, Options)
 	Object.Item = Item
-	AddDescription(self, Item, Object, Options.Description)
+	AddDesc(self, Item, Object, Options.Description)
 	Register(self, Object, Options, Item)
 	return Object
 end
@@ -1726,15 +1726,15 @@ local function CreateKnob(Track: Frame): Frame
 	return Create("Frame", { Name = "Knob", Bg = "Text", Size = Offset(Metrics.Knob, Metrics.Knob), Radius = Full, ZIndex = 3 }, Track)
 end
 
-local function KnobPixels(Alpha: number, Width: number): number
+local function ToPixels(Alpha: number, Width: number): number
 	return Round(Metrics.TrackInset + Alpha * (Width - Metrics.TrackInset * 2))
 end
 
-local function PlaceKnob(Knob: Frame, Pixels: number, Animated: boolean?)
+local function MoveKnob(Knob: Frame, Pixels: number, Animated: boolean?)
 	Place(Knob, "Position", Offset(Pixels - Floor(Metrics.Knob / 2), Floor((Metrics.TrackH - 2 - Metrics.Knob) / 2)), Animated, "Follow")
 end
 
-local function AlphaAt(Track: Frame, Point: Vector2): number
+local function GetAlpha(Track: Frame, Point: Vector2): number
 	local Inset = Metrics.TrackInset
 	return Clamp01((Point.X - Track.AbsolutePosition.X - Inset) / (Track.AbsoluteSize.X - Inset * 2))
 end
@@ -1748,7 +1748,7 @@ function Section:Slider(Options: { [string]: any }): any
 	function Slider.Display() return FormatNumber(Slider.Value, Decimals) .. Suffix end
 	local Chip, ChipText = CreateChip(Item.Frame, "", true, Metrics.ValueChipH)
 	Chip.Position = Dim2(1, -1, 0, 0)
-	local Apply, Fit = FitChip(Chip, ChipText, 24, function(Width: number)
+	local SetBounds, Fit = FitChip(Chip, ChipText, 24, function(Width: number)
 		Caption.Size = Dim2(1, -(Width + Metrics.Gap), 0, Metrics.Row - 1)
 	end)
 	local Track, Fill, Hit = CreateTrack(Item.Frame)
@@ -1756,8 +1756,8 @@ function Section:Slider(Options: { [string]: any }): any
 
 	local function Render(Animated: boolean?)
 		local Alpha = Maximum == Minimum and 0 or (Slider.Value - Minimum) / (Maximum - Minimum)
-		local Pixels = KnobPixels(Alpha, TrackWidth(self.Window, Item))
-		PlaceKnob(Knob, Pixels, Animated)
+		local Pixels = ToPixels(Alpha, TrackWidth(self.Window, Item))
+		MoveKnob(Knob, Pixels, Animated)
 		Place(Fill, "Size", Dim2(0, Pixels, 1, 0), Animated, "Follow")
 	end
 
@@ -1771,15 +1771,15 @@ function Section:Slider(Options: { [string]: any }): any
 		if Moved and not Silent then Changed(Slider, Value) end
 	end
 
-	CreateEditable(Chip, ChipText, function() return FormatNumber(Slider.Value, Decimals) end, function(Number: number) Slider:Set(Number) end, Apply, Fit)
+	CreateEditor(Chip, ChipText, function() return FormatNumber(Slider.Value, Decimals) end, function(Number: number) Slider:Set(Number) end, SetBounds, Fit)
 
-	local function FromMouse(Point: Vector2)
-		Slider:Set(Minimum + (Maximum - Minimum) * AlphaAt(Track, Point))
+	local function MouseValue(Point: Vector2)
+		Slider:Set(Minimum + (Maximum - Minimum) * GetAlpha(Track, Point))
 	end
 	Hit.InputBegan:Connect(function(Input: InputObject)
 		if not IsClick(Input) then return end
-		FromMouse(MousePos())
-		BeginDrag(FromMouse)
+		MouseValue(GetMousePos())
+		StartDrag(MouseValue)
 	end)
 
 	table.insert(self.Window.ResizeJobs, function() Render(false) end)
@@ -1802,31 +1802,31 @@ function Section:RangeSlider(Options: { [string]: any }): any
 	local LowChip, LowText = CreateChip(Item.Frame, "", true, Metrics.ValueChipH)
 	HighChip.Position = Dim2(1, -1, 0, 0)
 	local HighWidth, LowWidth = 24, 24
-	local function LayoutChips()
+	local function PlaceChips()
 		LowChip.Position = Dim2(1, -(HighWidth + Metrics.ChipGap + 1), 0, 0)
 		Caption.Size = Dim2(1, -(HighWidth + LowWidth + Metrics.ChipGap + Metrics.Gap), 0, Metrics.Row - 1)
 	end
-	local ApplyHigh, FitHigh = FitChip(HighChip, HighText, 24, function(Width: number)
+	local SetHigh, FitHigh = FitChip(HighChip, HighText, 24, function(Width: number)
 		HighWidth = Width
-		LayoutChips()
+		PlaceChips()
 	end)
-	local ApplyLow, FitLow = FitChip(LowChip, LowText, 24, function(Width: number)
+	local SetLow, FitLow = FitChip(LowChip, LowText, 24, function(Width: number)
 		LowWidth = Width
-		LayoutChips()
+		PlaceChips()
 	end)
 	local Track, Fill, Hit = CreateTrack(Item.Frame)
 	local LowKnob, HighKnob = CreateKnob(Track), CreateKnob(Track)
 
-	local function AlphaOf(Value: number): number
+	local function GetRatio(Value: number): number
 		if Maximum == Minimum then return 0 end
 		return (Value - Minimum) / (Maximum - Minimum)
 	end
 
 	local function Render(Animated: boolean?)
 		local Width = TrackWidth(self.Window, Item)
-		local Low, High = KnobPixels(AlphaOf(Range.Value[1]), Width), KnobPixels(AlphaOf(Range.Value[2]), Width)
-		PlaceKnob(LowKnob, Low, Animated)
-		PlaceKnob(HighKnob, High, Animated)
+		local Low, High = ToPixels(GetRatio(Range.Value[1]), Width), ToPixels(GetRatio(Range.Value[2]), Width)
+		MoveKnob(LowKnob, Low, Animated)
+		MoveKnob(HighKnob, High, Animated)
 		Place(Fill, "Position", Dim2(0, Low, 0, 0), Animated, "Follow")
 		Place(Fill, "Size", Dim2(0, High - Low, 1, 0), Animated, "Follow")
 	end
@@ -1839,24 +1839,24 @@ function Section:RangeSlider(Options: { [string]: any }): any
 		if not Silent then Changed(Range, Range.Value) end
 	end
 
-	local function Snapped(Value: number): number
+	local function SnapValue(Value: number): number
 		local StepSize = 10 ^ -Decimals
 		return math.clamp(Floor(Value / StepSize + 0.5) * StepSize, Minimum, Maximum)
 	end
 
-	CreateEditable(LowChip, LowText, function() return FormatNumber(Range.Value[1], Decimals) end, function(Number: number)
-		Range:Set({ math.min(Snapped(Number), Range.Value[2]), Range.Value[2] })
-	end, ApplyLow, FitLow)
-	CreateEditable(HighChip, HighText, function() return FormatNumber(Range.Value[2], Decimals) end, function(Number: number)
-		Range:Set({ Range.Value[1], math.max(Snapped(Number), Range.Value[1]) })
-	end, ApplyHigh, FitHigh)
+	CreateEditor(LowChip, LowText, function() return FormatNumber(Range.Value[1], Decimals) end, function(Number: number)
+		Range:Set({ math.min(SnapValue(Number), Range.Value[2]), Range.Value[2] })
+	end, SetLow, FitLow)
+	CreateEditor(HighChip, HighText, function() return FormatNumber(Range.Value[2], Decimals) end, function(Number: number)
+		Range:Set({ Range.Value[1], math.max(SnapValue(Number), Range.Value[1]) })
+	end, SetHigh, FitHigh)
 
 	local ActiveHandle = 1
-	local function ValueAt(Point: Vector2): number
-		return Snapped(Minimum + (Maximum - Minimum) * AlphaAt(Track, Point))
+	local function GetValueAt(Point: Vector2): number
+		return SnapValue(Minimum + (Maximum - Minimum) * GetAlpha(Track, Point))
 	end
-	local function FromMouse(Point: Vector2)
-		local Value, NextValue = ValueAt(Point), { Range.Value[1], Range.Value[2] }
+	local function MouseValue(Point: Vector2)
+		local Value, NextValue = GetValueAt(Point), { Range.Value[1], Range.Value[2] }
 		if ActiveHandle == 1 then
 			NextValue[1] = math.min(Value, NextValue[2])
 		else
@@ -1867,11 +1867,11 @@ function Section:RangeSlider(Options: { [string]: any }): any
 	end
 	Hit.InputBegan:Connect(function(Input: InputObject)
 		if not IsClick(Input) then return end
-		local Point = MousePos()
-		local Value = ValueAt(Point)
+		local Point = GetMousePos()
+		local Value = GetValueAt(Point)
 		ActiveHandle = math.abs(Value - Range.Value[1]) <= math.abs(Value - Range.Value[2]) and 1 or 2
-		FromMouse(Point)
-		BeginDrag(FromMouse)
+		MouseValue(Point)
+		StartDrag(MouseValue)
 	end)
 
 	table.insert(self.Window.ResizeJobs, function() Render(false) end)
@@ -1882,7 +1882,7 @@ end
 
 local HoldDelay, HoldSlow, HoldFast, HoldRamp = 0.4, 0.12, 0.03, 1.6
 
-local function DecimalsOf(Step: number): number
+local function CountDecimals(Step: number): number
 	local Text = string.gsub(string.format("%.6f", Step), "0+$", "")
 	local Dot = string.find(Text, ".", 1, true)
 	return Dot and #Text - Dot or 0
@@ -1894,7 +1894,7 @@ function Section:Number(Options: { [string]: any }): any
 	Item.Label = CreateLabel(Item.Frame, { Text = Options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local Minimum, Maximum = Options.Min or -math.huge, Options.Max or math.huge
 	local StepSize = Options.Step or 1
-	local Decimals, Suffix = Options.Decimals or DecimalsOf(StepSize), Options.Suffix or ""
+	local Decimals, Suffix = Options.Decimals or CountDecimals(StepSize), Options.Suffix or ""
 	local Number: any = { Value = 0, Item = Item, Callback = Options.Callback }
 	function Number.Display() return FormatNumber(Number.Value, Decimals) .. Suffix end
 
@@ -1913,22 +1913,22 @@ function Section:Number(Options: { [string]: any }): any
 		PlusChip.Position = Offset(PlusX, 0)
 		Group.Size = Offset(PlusX + ButtonSize, ButtonSize)
 		Slot.Width = PlusX + ButtonSize + 2
-		LayoutSlots(Item)
+		PlaceSlots(Item)
 	end
 
 	local function StepButton(Chip: Frame, Text: TextLabel): TextButton
 		Chip.Size = Offset(ButtonSize, ButtonSize)
 		local function Center()
-			Text.Position = Offset(Floor((ButtonSize - math.ceil(Measure(Text).X)) / 2), Text.Position.Y.Offset)
+			Text.Position = Offset(Floor((ButtonSize - math.ceil(GetTextSize(Text).X)) / 2), Text.Position.Y.Offset)
 		end
 		Text:GetPropertyChangedSignal("TextBounds"):Connect(Center)
 		Center()
 		local Hit = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, Chip)
-		Interactive(Chip, "Element", nil, nil, Hit)
+		SetInteractive(Chip, "Element", nil, nil, Hit)
 		return Hit
 	end
 	local MinusHit, PlusHit = StepButton(MinusChip, MinusText), StepButton(PlusChip, PlusText)
-	local Apply, Fit = FitChip(ValueChip, ValueText, 32, Layout)
+	local SetBounds, Fit = FitChip(ValueChip, ValueText, 32, Layout)
 
 	function Number:Set(Value: number, Silent: boolean?)
 		Value = tonumber(Value)
@@ -1941,19 +1941,19 @@ function Section:Number(Options: { [string]: any }): any
 		if Moved and not Silent then Changed(Number, Value) end
 	end
 
-	local function StepBy(Direction: number)
+	local function ChangeStep(Direction: number)
 		Number:Set(Number.Value + Direction * StepSize)
 	end
 
-	CreateEditable(ValueChip, ValueText, function() return FormatNumber(Number.Value, Decimals) end, function(Typed: number) Number:Set(Typed) end, Apply, Fit)
+	CreateEditor(ValueChip, ValueText, function() return FormatNumber(Number.Value, Decimals) end, function(Typed: number) Number:Set(Typed) end, SetBounds, Fit)
 
 	local function Press(Direction: number)
-		StepBy(Direction)
+		ChangeStep(Direction)
 		local Held, NextAt = 0, HoldDelay
-		BeginDrag(nil, nil, function(_: Vector2, Delta: number)
+		StartDrag(nil, nil, function(_: Vector2, Delta: number)
 			Held += Delta
 			while Held >= NextAt do
-				StepBy(Direction)
+				ChangeStep(Direction)
 				NextAt += HoldSlow + (HoldFast - HoldSlow) * Clamp01((Held - HoldDelay) / HoldRamp)
 			end
 		end)
@@ -1963,8 +1963,8 @@ function Section:Number(Options: { [string]: any }): any
 
 	Win.WheelTargets = Win.WheelTargets or {}
 	table.insert(Win.WheelTargets, function(Point: Vector2, Direction: number): boolean
-		if not Item.Visible or self.Collapsed == true or self.Tab ~= Win.CurrentTab or not Inside(Group, Point, 1) then return false end
-		StepBy(Direction > 0 and 1 or -1)
+		if not Item.Visible or self.Collapsed == true or self.Tab ~= Win.CurrentTab or not PointInside(Group, Point, 1) then return false end
+		ChangeStep(Direction > 0 and 1 or -1)
 		return true
 	end)
 
@@ -1973,7 +1973,7 @@ function Section:Number(Options: { [string]: any }): any
 	return Number
 end
 
-local function OptionList(Value: any): { any }
+local function ToOptionList(Value: any): { any }
 	if Value == nil then return {} end
 	if type(Value) ~= "table" then return { Value } end
 	local List = {}
@@ -1987,22 +1987,22 @@ local function OptionList(Value: any): { any }
 	return List
 end
 
-local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: any }): any
+local function CreateDropdown(Win: any, Parent: Instance, Options: { [string]: any }): any
 	local Dropdown: any = {
 		Options = Options.Options or {}, Multi = Options.Multi == true, Open = false,
 		Value = nil, Callback = Options.Callback,
 	}
 	if Dropdown.Multi then
 		Dropdown.Value = {}
-		for _, Value in OptionList(Options.Default) do Dropdown.Value[Value] = true end
+		for _, Value in ToOptionList(Options.Default) do Dropdown.Value[Value] = true end
 	else
-		Dropdown.Value = OptionList(Options.Default)[1]
+		Dropdown.Value = ToOptionList(Options.Default)[1]
 	end
 
 	local Input = Create("TextButton", {
 		Position = Offset(1, (Options.Y or 0) + 1), Size = Dim2(1, -2, 0, Metrics.InputH - 2), Radius = Metrics.Radius, BackgroundTransparency = 0,
 	}, Parent)
-	Interactive(Input, "Element")
+	SetInteractive(Input, "Element")
 	AddGradient(Input)
 	local Stroke = Create("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1 }, Input)
 	Bind(Stroke, "Color", function()
@@ -2024,7 +2024,7 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		return Dropdown.Value == Option
 	end
 
-	local function Caption(): string
+	local function GetCaption(): string
 		if not Dropdown.Multi then return Dropdown.Value ~= nil and tostring(Dropdown.Value) or "None" end
 		local Names = {}
 		for _, Option in Dropdown.Options do
@@ -2033,36 +2033,36 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		return #Names > 0 and table.concat(Names, ", ") or "None"
 	end
 
-	local function ApplyRow(Row: any)
+	local function UpdateRow(Row: any)
 		local Reveal = Dropdown.Reveal
 		Row.Button.BackgroundTransparency = 1 - math.max(Row.Sel, Row.Hov) * Reveal
 		Row.Bar.BackgroundTransparency = 1 - Row.Sel * Reveal
 		Row.Text.TextTransparency = 1 - Reveal
 	end
 
-	local function ApplyReveal()
+	local function UpdateReveal()
 		local Reveal = Dropdown.Reveal
 		Panel.BackgroundTransparency = 1 - Reveal
 		PanelStroke.Transparency = 1 - Reveal
 		EmptyText.TextTransparency = 1 - Reveal
-		for _, Row in Rows do ApplyRow(Row) end
+		for _, Row in Rows do UpdateRow(Row) end
 	end
 
-	local function Paint(Animated: boolean?)
+	local function Draw(Animated: boolean?)
 		local Preset = Animated and "Fast" or false
 		for _, Row in Rows do
 			local Selected = IsSelected(Row.Option)
 			if Animated then
-				Animate(Row, "Sel", Selected and 1 or 0, "Fast", { Step = function() ApplyRow(Row) end })
+				Animate(Row, "Sel", Selected and 1 or 0, "Fast", { Step = function() UpdateRow(Row) end })
 			else
 				Snap(Row, "Sel", Selected and 1 or 0)
-				ApplyRow(Row)
+				UpdateRow(Row)
 			end
 			Place(Row.Text, "Position", Offset(Selected and 17 or 8, Row.TextY), Animated, "Smooth")
 			Refresh(Row.Text, Preset)
 			Refresh(Row.Button, Preset)
 		end
-		SetText(ValueLabel, Caption())
+		SetText(ValueLabel, GetCaption())
 	end
 
 	local function Rebuild()
@@ -2083,9 +2083,9 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 			})
 			Row.TextY = Row.Text.Position.Y.Offset
 			local function Step()
-				ApplyRow(Row)
+				UpdateRow(Row)
 			end
-			Hoverable(Row.Button, function()
+			CanHover(Row.Button, function()
 				Row.Hovering = true
 				Refresh(Row.Button)
 				Animate(Row, "Hov", 1, "Fast", { Step = Step })
@@ -2097,7 +2097,7 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 			Row.Button.MouseButton1Click:Connect(function()
 				if Dropdown.Multi then
 					Dropdown.Value[Option] = not Dropdown.Value[Option] or nil
-					Paint(true)
+					Draw(true)
 					Changed(Dropdown, Dropdown.Value)
 				else
 					Dropdown:Set(Option)
@@ -2108,22 +2108,22 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		end
 		List.CanvasSize = Offset(0, Count * Metrics.ListRowH * Runtime.Scale)
 		EmptyText.Visible = Count == 0
-		Paint(false)
+		Draw(false)
 	end
 
-	local function Measure()
+	local function GetListHeight()
 		PanelHeight = math.clamp(#Dropdown.Options, 1, Options.MaxRows or 10) * Metrics.ListRowH
 	end
 
 	local function Follow()
-		local P, S = ToLayer(Input.AbsolutePosition), Input.AbsoluteSize / Runtime.Scale
+		local P, S = GetLayer(Input.AbsolutePosition), Input.AbsoluteSize / Runtime.Scale
 		local Screen = Win.Screen.AbsoluteSize / Runtime.Scale
 		Flipped = P.Y + S.Y + 6 + PanelHeight > Screen.Y - 8 and P.Y - 6 - PanelHeight > 8
 		Panel.AnchorPoint = Flipped and Vec2(0, 1) or Vec2(0, 0)
 		Panel.Position = Offset(P.X, Flipped and P.Y - 6 or P.Y + S.Y + 6)
 	end
 	Dropdown.Follow = Follow
-	Dropdown.Display = Caption
+	Dropdown.Display = GetCaption
 
 	function Dropdown:Toggle(Open: boolean?)
 		if Open == nil then Open = not Dropdown.Open end
@@ -2134,11 +2134,11 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		if Open then
 			if Win.OpenDropdown and Win.OpenDropdown ~= Dropdown then Win.OpenDropdown:Toggle(false) end
 			Win.OpenDropdown = Dropdown
-			Measure()
+			GetListHeight()
 			Follow()
 			Panel.Visible = true
 			Panel.Size = Offset(Width, PanelHeight)
-			Animate(Dropdown, "Reveal", 1, "Fast", { Step = ApplyReveal })
+			Animate(Dropdown, "Reveal", 1, "Fast", { Step = UpdateReveal })
 			local SelectedIndex = not Dropdown.Multi and table.find(Dropdown.Options, Dropdown.Value)
 			local Furthest = math.max(0, #Dropdown.Options * Metrics.ListRowH - PanelHeight)
 			List.CanvasPosition = Vec2(0, (SelectedIndex and math.clamp(Floor((SelectedIndex - 1) * Metrics.ListRowH - (PanelHeight - Metrics.ListRowH) / 2), 0, Furthest) or 0) * Runtime.Scale)
@@ -2152,7 +2152,7 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		else
 			if Win.OpenDropdown == Dropdown then Win.OpenDropdown = nil end
 			Animate(Dropdown, "Reveal", 0, "Fast", {
-				Step = ApplyReveal,
+				Step = UpdateReveal,
 				Done = function() Panel.Visible = false end,
 			})
 		end
@@ -2161,11 +2161,11 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 	function Dropdown:Set(NewValue: any, Silent: boolean?)
 		if Dropdown.Multi then
 			Dropdown.Value = {}
-			for _, Option in OptionList(NewValue) do Dropdown.Value[Option] = true end
+			for _, Option in ToOptionList(NewValue) do Dropdown.Value[Option] = true end
 		else
-			Dropdown.Value = OptionList(NewValue)[1]
+			Dropdown.Value = ToOptionList(NewValue)[1]
 		end
-		Paint(true)
+		Draw(true)
 		if not Silent then Changed(Dropdown, Dropdown.Value) end
 	end
 
@@ -2173,7 +2173,7 @@ local function BuildDropdown(Win: any, Parent: Instance, Options: { [string]: an
 		Dropdown.Options = NewOptions
 		Rebuild()
 		if Dropdown.Open then
-			Measure()
+			GetListHeight()
 			Panel.Size = Offset(Input.AbsoluteSize.X, PanelHeight)
 		end
 	end
@@ -2191,7 +2191,7 @@ function Section:Dropdown(Options: { [string]: any }): any
 	local Item = self:CreateItem(Metrics.DropdownH, "Dropdown", Options.Name)
 	CreateLabel(Item.Frame, { Text = Options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	Options.Y = Metrics.DropdownH - Metrics.InputH
-	local Dropdown = BuildDropdown(self.Window, Item.Frame, Options)
+	local Dropdown = CreateDropdown(self.Window, Item.Frame, Options)
 	Dropdown.Item = Item
 	Register(self, Dropdown, Options, Item)
 	return Dropdown
@@ -2211,9 +2211,9 @@ function Section:Chips(Options: { [string]: any }): any
 	end
 	if Multi then
 		Object.Value = {}
-		for _, Option in OptionList(Options.Default) do Object.Value[Option] = true end
+		for _, Option in ToOptionList(Options.Default) do Object.Value[Option] = true end
 	else
-		Object.Value = OptionList(Options.Default)[1]
+		Object.Value = ToOptionList(Options.Default)[1]
 	end
 
 	function Object:IsSelected(Option: any): boolean
@@ -2229,19 +2229,19 @@ function Section:Chips(Options: { [string]: any }): any
 		return #Names > 0 and table.concat(Names, ", ") or "None"
 	end
 
-	local function PaintPill(Pill: any, Preset: string | false?)
+	local function DrawPill(Pill: any, Preset: string | false?)
 		Refresh(Pill.Button, Preset)
 		Refresh(Pill.Stroke, Preset)
 		Refresh(Pill.Text, Preset)
 	end
 
-	local function Paint(Animated: boolean?)
-		for _, Pill in Object.Pills do PaintPill(Pill, Animated and "Fast" or false) end
+	local function Draw(Animated: boolean?)
+		for _, Pill in Object.Pills do DrawPill(Pill, Animated and "Fast" or false) end
 	end
 
 	local Layout
 	local LayoutQueued = false
-	local function QueueLayout()
+	local function UpdateChips()
 		if LayoutQueued then return end
 		LayoutQueued = true
 		task.defer(function()
@@ -2254,7 +2254,7 @@ function Section:Chips(Options: { [string]: any }): any
 		local Room = TrackWidth(Win, Item) - Pad * 2
 		local Rows, Current, Used = {}, nil, 0
 		for _, Pill in Object.Pills do
-			local Natural = math.ceil(Measure(Pill.Text).X) + 14
+			local Natural = math.ceil(GetTextSize(Pill.Text).X) + 14
 			Pill.Natural = Natural
 			local Width = math.min(Natural, Room)
 			if not Current or (Used > 0 and Used + Gap + Width > Room) then
@@ -2318,13 +2318,13 @@ function Section:Chips(Options: { [string]: any }): any
 				return Pill.Hover and Runtime.Current.InactiveText:Lerp(Runtime.Current.Text, 0.45) or Runtime.Current.InactiveText
 			end,
 		})
-		Pill.Text:GetPropertyChangedSignal("TextBounds"):Connect(QueueLayout)
-		Hoverable(Pill.Button, function()
+		Pill.Text:GetPropertyChangedSignal("TextBounds"):Connect(UpdateChips)
+		CanHover(Pill.Button, function()
 			Pill.Hover = true
-			PaintPill(Pill, "Fast")
+			DrawPill(Pill, "Fast")
 		end, function()
 			Pill.Hover = false
-			PaintPill(Pill, "Fast")
+			DrawPill(Pill, "Fast")
 		end)
 		Pill.Button.MouseButton1Click:Connect(function()
 			if Multi then
@@ -2334,7 +2334,7 @@ function Section:Chips(Options: { [string]: any }): any
 			else
 				Object.Value = Option
 			end
-			Paint(true)
+			Draw(true)
 			Changed(Object, Object.Value)
 		end)
 		Pill.Entry = setmetatable({ Name = tostring(Option), Kind = "Option", Group = Name, Section = SectionRef, Frame = Pill.Button, Option = Option }, {
@@ -2349,7 +2349,7 @@ function Section:Chips(Options: { [string]: any }): any
 		return Pill
 	end
 
-	local function Build()
+	local function RebuildChips()
 		for _, Pill in Object.Pills do
 			local At = table.find(Win.Index, Pill.Entry)
 			if At then table.remove(Win.Index, At) end
@@ -2358,27 +2358,27 @@ function Section:Chips(Options: { [string]: any }): any
 		end
 		Object.Pills = {}
 		for _, Option in Object.Options do table.insert(Object.Pills, CreatePill(Option)) end
-		Paint(false)
+		Draw(false)
 	end
 
 	function Object:Set(Value: any, Silent: boolean?)
 		if Multi then
 			Object.Value = {}
-			for _, Option in OptionList(Value) do Object.Value[Option] = true end
+			for _, Option in ToOptionList(Value) do Object.Value[Option] = true end
 		else
-			Object.Value = OptionList(Value)[1]
+			Object.Value = ToOptionList(Value)[1]
 		end
-		Paint(true)
+		Draw(true)
 		if not Silent then Changed(Object, Object.Value) end
 	end
 
 	function Object:SetOptions(NewOptions: { any })
 		Object.Options = NewOptions or {}
-		Build()
+		RebuildChips()
 		Layout(true)
 	end
 
-	Build()
+	RebuildChips()
 	Layout(false)
 	table.insert(Win.ResizeJobs, function() Layout(false) end)
 	Register(self, Object, Options, Item)
@@ -2389,7 +2389,7 @@ function Section:Button(Options: { [string]: any }): any
 	local Item = self:CreateItem(Metrics.ButtonH, "Button", Options.Name)
 	local Win = self.Window
 	local Button = Create("TextButton", { Position = Offset(1, 1), Size = Dim2(1, -2, 0, Metrics.ButtonH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, Item.Frame)
-	Interactive(Button, "Element", "HoveredElement", "Inline")
+	SetInteractive(Button, "Element", "HoveredElement", "Inline")
 	AddGradient(Button)
 	local Object: any = { Item = Item, Instance = Button, Callback = Options.Callback, Armed = false }
 	local Text, SetWidth = CreateCenteredLabel(Button, TrackWidth(Win, Item), {
@@ -2406,12 +2406,12 @@ function Section:Button(Options: { [string]: any }): any
 
 	local Countdown, Meter
 	local Width = TrackWidth(Win, Item)
-	local function PlaceCountdown()
+	local function LayoutCountdown()
 		if not Countdown then return end
 		local Inner = Width - 12
 		Countdown.Size = Offset(Inner, Metrics.ButtonH - 3)
 		Meter.Size = Countdown.Size
-		local Shown = math.min(math.ceil(Measure(Meter).X), Inner)
+		local Shown = math.min(math.ceil(GetTextSize(Meter).X), Inner)
 		Countdown.Position = Offset(Floor((Width - Shown) / 2), Countdown.Position.Y.Offset)
 	end
 	local function ShowCountdown(Caption: string)
@@ -2419,17 +2419,17 @@ function Section:Button(Options: { [string]: any }): any
 			Countdown = CreateLabel(Button, { Text = "", TextSize = 13, RowH = Metrics.ButtonH - 2, Fg = "Accent" })
 			Meter = CreateLabel(Button, { Text = "", TextSize = 13, RowH = Metrics.ButtonH - 2, TextTransparency = 1 })
 			Runtime.NoFade[Meter] = true
-			Meter:GetPropertyChangedSignal("TextBounds"):Connect(PlaceCountdown)
+			Meter:GetPropertyChangedSignal("TextBounds"):Connect(LayoutCountdown)
 		end
 		SetText(Countdown, Caption)
 		SetText(Meter, string.gsub(Caption, "%d", "0"))
-		PlaceCountdown()
+		LayoutCountdown()
 	end
 
 	table.insert(Win.ResizeJobs, function()
 		Width = TrackWidth(Win, Item)
 		SetWidth(Width)
-		PlaceCountdown()
+		LayoutCountdown()
 	end)
 
 	local Tick
@@ -2459,7 +2459,7 @@ function Section:Button(Options: { [string]: any }): any
 			if Left <= 0 then Arm(false) else Update() end
 		end
 		Runtime.Jobs[Tick] = true
-		ConnectRender()
+		RenderLoop()
 	end
 	Object.Disarm = function() Arm(false) end
 	Button.Destroying:Once(function()
@@ -2509,11 +2509,11 @@ function Section:Listbox(Options: { [string]: any }): any
 		ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
 	}, Item.Frame)
 	local Listbox: any = { Options = {}, Value = nil, Item = Item, Callback = Options.Callback }
-	AddListeners(Listbox)
+	BindListeners(Listbox)
 	local Rows = {}
 	local EmptyText = CreateLabel(Frame, { Fg = "InactiveText", Text = Options.Empty or "Nothing here yet", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
 
-	local function Paint(Animated: boolean?)
+	local function Draw(Animated: boolean?)
 		local Preset = Animated and "Fast" or false
 		for _, Row in Rows do
 			local Selected = Listbox.Value == Row.Option
@@ -2525,7 +2525,7 @@ function Section:Listbox(Options: { [string]: any }): any
 
 	function Listbox:Set(Value: any, Silent: boolean?)
 		Listbox.Value = Value
-		Paint(true)
+		Draw(true)
 		if not Silent then Changed(Listbox, Value) end
 	end
 
@@ -2545,13 +2545,13 @@ function Section:Listbox(Options: { [string]: any }): any
 				Fg = function() return Listbox.Value == Option and Runtime.Current.Text or Runtime.Current.InactiveText end,
 			})
 			Row.TextY = Row.Text.Position.Y.Offset
-			Hoverable(Row.Button, function() Animate(Row.Button, "BackgroundTransparency", 0, "Fast") end, function() Animate(Row.Button, "BackgroundTransparency", 1, "Fast") end)
+			CanHover(Row.Button, function() Animate(Row.Button, "BackgroundTransparency", 0, "Fast") end, function() Animate(Row.Button, "BackgroundTransparency", 1, "Fast") end)
 			Row.Button.MouseButton1Click:Connect(function() Listbox:Set(Option) end)
 			table.insert(Rows, Row)
 		end
 		Frame.CanvasSize = Offset(0, (4 + #OptionsList * Metrics.ListRowH) * Runtime.Scale)
 		EmptyText.Visible = #OptionsList == 0
-		Paint(false)
+		Draw(false)
 	end
 
 	Listbox:SetOptions(Options.Options or {})
@@ -2569,11 +2569,11 @@ function Section:Paragraph(Options: any): any
 		Fg = Options.Color and function() return Options.Color end or "InactiveText", TextSize = 12, TextWrapped = true,
 		Text = Options.Text or "", Position = Offset(0, Top), Size = Dim2(1, 0, 0, 14),
 	}, Item.Frame)
-	local Meter = WrapMeter(Body)
+	local Meter = CreateMeter(Body)
 	local Object: any = { Item = Item, Instance = Body }
 
 	local function Fit()
-		local TextHeight = math.ceil(Measure(Meter).Y)
+		local TextHeight = math.ceil(GetTextSize(Meter).Y)
 		local Height = math.max(Top + TextHeight, Metrics.Row)
 		Body.Size = Dim2(1, 0, 0, math.max(TextHeight, 14))
 		if Height ~= Item.Height then
@@ -2587,7 +2587,7 @@ function Section:Paragraph(Options: any): any
 	Fit()
 
 	function Object:Set(Text: string)
-		SetWrapped(Body, Meter, Text)
+		SetMeterText(Body, Meter, Text)
 		Fit()
 	end
 	return Object
@@ -2606,14 +2606,14 @@ function Section:Segmented(Options: { [string]: any }): any
 		Bg = function() return Runtime.Current.Element:Lerp(Runtime.Current.Accent, 0.22) end, Border = "Accent",
 		Radius = Metrics.SmallRadius, Position = Offset(3, 3), Size = Offset(10, BarHeight - 6), Visible = false,
 	}, Bar)
-	local Object: any = { Item = Item, Options = Options.Options or {}, Value = OptionList(Options.Default)[1], Callback = Options.Callback, Segments = {} }
+	local Object: any = { Item = Item, Options = Options.Options or {}, Value = ToOptionList(Options.Default)[1], Callback = Options.Callback, Segments = {} }
 
-	local function Shares(): { number }
+	local function GetShares(): { number }
 		local Width, Count = TrackWidth(Win, Item), math.max(#Object.Options, 1)
 		local Natural, Fixed = {}, {}
 		for Index = 1, Count do
 			local Segment = Object.Segments[Index]
-			Natural[Index] = (Segment and math.ceil(Measure(Segment.Meter).X) or 0) + 16
+			Natural[Index] = (Segment and math.ceil(GetTextSize(Segment.Meter).X) or 0) + 16
 		end
 		local Room, Left = Width, Count
 		local ChangedLoop = true
@@ -2635,15 +2635,15 @@ function Section:Segmented(Options: { [string]: any }): any
 		end
 		return List
 	end
-	local function Edges(Index: number): (number, number)
-		local List, Before = Shares(), 0
+	local function GetEdges(Index: number): (number, number)
+		local List, Before = GetShares(), 0
 		for Position = 1, Index - 1 do Before += List[Position] end
 		return Floor(Before), Floor(Before + List[Index])
 	end
 
 	local function Render(Animated: boolean?)
 		for Index, Segment in Object.Segments do
-			local Left, Right = Edges(Index)
+			local Left, Right = GetEdges(Index)
 			Segment.Button.Position = Offset(Left, 0)
 			Segment.Button.Size = Offset(Right - Left, BarHeight)
 			Segment.SetWidth(Right - Left)
@@ -2651,7 +2651,7 @@ function Section:Segmented(Options: { [string]: any }): any
 		end
 		local Selected = table.find(Object.Options, Object.Value)
 		if Selected then
-			local Left, Right = Edges(Selected)
+			local Left, Right = GetEdges(Selected)
 			local WasHidden = not Highlight.Visible
 			Highlight.Visible = true
 			Place(Highlight, "Position", Offset(Left + 3, 3), Animated and not WasHidden, "Smooth")
@@ -2673,7 +2673,7 @@ function Section:Segmented(Options: { [string]: any }): any
 		})
 		Segment.Meter = CreateLabel(Bar, { Text = tostring(Option), TextSize = 12, W = 1000, RowH = BarHeight, TextTransparency = 1 })
 		Segment.Meter:GetPropertyChangedSignal("TextBounds"):Connect(function() Render(false) end)
-		Hoverable(Segment.Button, function()
+		CanHover(Segment.Button, function()
 			Segment.Hover = true
 			Refresh(Segment.Text)
 		end, function()
@@ -2688,7 +2688,7 @@ function Section:Segmented(Options: { [string]: any }): any
 	end
 
 	function Object:Set(Value: any, Silent: boolean?)
-		Object.Value = OptionList(Value)[1]
+		Object.Value = ToOptionList(Value)[1]
 		Render(true)
 		if not Silent then Changed(Object, Object.Value) end
 	end
@@ -2739,7 +2739,7 @@ function Section:PlayerDropdown(Options: { [string]: any }): any
 	table.insert(Win.Connections, Players.PlayerAdded:Connect(function() Update() end))
 	table.insert(Win.Connections, Players.PlayerRemoving:Connect(function(Player: Player) Update(Player) end))
 
-	local function PlayerNamed(Name: string): Player?
+	local function FindPlayer(Name: string): Player?
 		for _, Player in Players:GetPlayers() do
 			if Player.Name == Name then return Player end
 		end
@@ -2750,12 +2750,12 @@ function Section:PlayerDropdown(Options: { [string]: any }): any
 		if Dropdown.Multi then
 			local Found = {}
 			for Name in Dropdown.Value do
-				local Player = PlayerNamed(Name)
+				local Player = FindPlayer(Name)
 				if Player then table.insert(Found, Player) end
 			end
 			return Found
 		end
-		return Dropdown.Value and PlayerNamed(Dropdown.Value) or nil
+		return Dropdown.Value and FindPlayer(Dropdown.Value) or nil
 	end
 	return Dropdown
 end
@@ -2783,7 +2783,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 	local Query = ""
 	local TextX = 8 + PlayerAvatar + 8
 
-	local function TagStyle(Tag: string): (string, Color3?)
+	local function GetTagColor(Tag: string): (string, Color3?)
 		local Style = PlayerTagStyles[Tag] or {}
 		local Colors = Options.TagColors
 		return Style.Text or Tag, Colors and Colors[Tag] or Style.Color
@@ -2796,7 +2796,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 		Object.SearchBox = Field.Box
 		Field.Box:GetPropertyChangedSignal("Text"):Connect(function()
 			Query = string.lower(Field.Box.Text)
-			Object:ArrangeList()
+			Object:UpdateList()
 		end)
 	end
 
@@ -2806,24 +2806,24 @@ function Section:PlayerList(Options: { [string]: any }): any
 	}, Item.Frame)
 	local EmptyText = CreateLabel(Frame, { Fg = "InactiveText", Text = "No players", TextSize = 13, X = 10, Y = 2, RowH = Metrics.ListRowH, Right = 8 })
 
-	local function TagsOf(Player: Player): any
+	local function GetTags(Player: Player): any
 		return Object.Tags[Player.UserId]
 	end
 
 	local function IsOn(Tag: string): boolean
 		local Player = Object.Selected
-		local Tags = Player and TagsOf(Player)
+		local Tags = Player and GetTags(Player)
 		return Tags ~= nil and Tags[Tag] == true
 	end
 
-	local function PaintActions()
+	local function DrawActions()
 		for _, Entry in Buttons do
 			Refresh(Entry.Text, "Fast")
 			Refresh(Entry.Stroke, "Fast")
 		end
 	end
 
-	local function LineWidths(Line: { any }, Room: number): { number }?
+	local function GetTextWidths(Line: { any }, Room: number): { number }?
 		for _, Pad in { 16, 8 } do
 			local Need = Gap * (#Line - 1)
 			for _, Entry in Line do Need += Entry.Natural + Pad end
@@ -2840,10 +2840,10 @@ function Section:PlayerList(Options: { [string]: any }): any
 		return nil
 	end
 
-	local function LayoutActions()
+	local function PlaceActions()
 		local Total, Count = TrackWidth(Win, Item), #Buttons
 		if Count == 0 then return end
-		for _, Entry in Buttons do Entry.Natural = math.ceil(Measure(Entry.Meter).X) end
+		for _, Entry in Buttons do Entry.Natural = math.ceil(GetTextSize(Entry.Meter).X) end
 		local Lines, Line, Used = {}, {}, 0
 		for _, Entry in Buttons do
 			local Width = Entry.Natural + 8
@@ -2859,7 +2859,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 		ListView = ListHeight - ExtraHeight
 		Frame.Size = Dim2(1, -2, 0, ListView - 2)
 		for LineIndex, CurrentLine in Lines do
-			local Widths = LineWidths(CurrentLine, Total)
+			local Widths = GetTextWidths(CurrentLine, Total)
 			local Y = ActionsTop - ExtraHeight + (LineIndex - 1) * (Metrics.ButtonH + Gap)
 			local Left = 0
 			for Index, Entry in CurrentLine do
@@ -2872,8 +2872,8 @@ function Section:PlayerList(Options: { [string]: any }): any
 		end
 	end
 
-	local function TagLine(Player: Player): (string?, Color3?, string?)
-		local Tags = TagsOf(Player)
+	local function TagLabel(Player: Player): (string?, Color3?, string?)
+		local Tags = GetTags(Player)
 		if not Tags then return nil end
 		local Names = {}
 		for _, Name in Actions do
@@ -2883,63 +2883,63 @@ function Section:PlayerList(Options: { [string]: any }): any
 			if not table.find(Names, Name) then table.insert(Names, Name) end
 		end
 		if #Names == 0 then return nil end
-		local Text, Color = TagStyle(Names[1])
+		local Text, Color = GetTagColor(Names[1])
 		return #Names > 1 and Text .. " +" .. (#Names - 1) or Text, Color or Runtime.Current.Accent, Names[1]
 	end
 
-	local function LayoutRow(Row: any)
+	local function PlaceRow(Row: any)
 		local Width = TrackWidth(Win, Item) - 4
 		Row.Button.Size = Offset(Width, RowHeight)
-		local TagWidth = Row.TagText and math.ceil(Measure(Row.TagMeter).X) or 0
+		local TagWidth = Row.TagText and math.ceil(GetTextSize(Row.TagMeter).X) or 0
 		local Reserve = TagWidth > 0 and TagWidth + 16 or 8
 		Row.Tag.Position = Offset(Width - 8 - TagWidth, Row.TagY)
 		Row.Tag.Size = Offset(TagWidth, RowHeight - 1)
-		local NameWidth = math.min(math.ceil(Measure(Row.NameMeter).X), math.max(Width - TextX - Reserve, 0))
+		local NameWidth = math.min(math.ceil(GetTextSize(Row.NameMeter).X), math.max(Width - TextX - Reserve, 0))
 		Row.Name.Size = Offset(NameWidth, RowHeight - 1)
 		local HandleX = TextX + NameWidth + 6
 		Row.Handle.Position = Offset(HandleX, Row.HandleY)
 		Row.Handle.Size = Offset(math.max(Width - Reserve - HandleX, 0), RowHeight - 1)
 	end
 
-	local function PaintRow(Row: any, Animated: boolean?)
+	local function DrawRow(Row: any, Animated: boolean?)
 		local Selected = Object.Selected == Row.Player
 		Refresh(Row.Button, Animated and "Fast" or false)
 		Place(Row.Button, "BackgroundTransparency", (Selected or Row.Hover) and 0 or 1, Animated, "Fast")
 		Place(Row.Bar, "BackgroundTransparency", Selected and 0 or 1, Animated, "Fast")
 	end
 
-	local function PaintTag(Row: any)
-		local Text, Color = TagLine(Row.Player)
+	local function DrawTag(Row: any)
+		local Text, Color = TagLabel(Row.Player)
 		Row.TagText, Row.TagColor = Text, Color
 		SetText(Row.Tag, Text or "")
 		SetText(Row.TagMeter, Text or "")
 		Refresh(Row.Tag)
-		LayoutRow(Row)
+		PlaceRow(Row)
 	end
 
-	local function Matches(Player: Player): boolean
+	local function MatchSearch(Player: Player): boolean
 		if Query == "" then return true end
 		return string.find(string.lower(Player.DisplayName), Query, 1, true) ~= nil or string.find(string.lower(Player.Name), Query, 1, true) ~= nil
 	end
 
-	function Object:ArrangeList()
+	function Object:UpdateList()
 		local Y, Count = 2, 0
 		for _, Row in Ordered do
-			local Show = Matches(Row.Player)
+			local Show = MatchSearch(Row.Player)
 			Row.Button.Visible = Show
 			if Show then
 				Row.Button.Position = Offset(2, Y)
 				Y += RowHeight
 				Count += 1
 			end
-			LayoutRow(Row)
+			PlaceRow(Row)
 		end
 		Frame.CanvasSize = Offset(0, (Y + 2) * Runtime.Scale)
 		EmptyText.Visible = Count == 0
 		SetText(EmptyText, #Ordered > 0 and "No matches" or "No players")
 	end
 
-	local function BuildRow(Player: Player): any
+	local function CreateRow(Player: Player): any
 		local Row: any = { Player = Player, Hover = false }
 		Row.Button = Create("TextButton", {
 			Bg = function()
@@ -2960,20 +2960,20 @@ function Section:PlayerList(Options: { [string]: any }): any
 		Row.TagMeter = CreateLabel(Row.Button, { Text = "", TextSize = 12, W = 1000, RowH = RowHeight, TextTransparency = 1 })
 		Runtime.NoFade[Row.NameMeter], Runtime.NoFade[Row.TagMeter] = true, true
 		Row.HandleY, Row.TagY = Row.Handle.Position.Y.Offset, Row.Tag.Position.Y.Offset
-		Row.NameMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() LayoutRow(Row) end)
-		Row.TagMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() LayoutRow(Row) end)
-		Hoverable(Row.Button, function()
+		Row.NameMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() PlaceRow(Row) end)
+		Row.TagMeter:GetPropertyChangedSignal("TextBounds"):Connect(function() PlaceRow(Row) end)
+		CanHover(Row.Button, function()
 			Row.Hover = true
-			PaintRow(Row, true)
+			DrawRow(Row, true)
 		end, function()
 			Row.Hover = false
-			PaintRow(Row, true)
+			DrawRow(Row, true)
 		end)
 		Row.Button.MouseButton1Click:Connect(function()
 			Object:Select(Object.Selected ~= Player and Player or nil)
 		end)
-		PaintTag(Row)
-		PaintRow(Row, false)
+		DrawTag(Row)
+		DrawRow(Row, false)
 		return Row
 	end
 
@@ -2989,7 +2989,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 			end
 		end
 		for Player in Present do
-			if not Rows[Player] then Rows[Player] = BuildRow(Player) end
+			if not Rows[Player] then Rows[Player] = CreateRow(Player) end
 		end
 		table.clear(Ordered)
 		for _, Row in Rows do table.insert(Ordered, Row) end
@@ -3000,26 +3000,26 @@ function Section:PlayerList(Options: { [string]: any }): any
 		end)
 		if Object.Selected and not Rows[Object.Selected] then
 			Object.Selected = nil
-			PaintActions()
+			DrawActions()
 		end
-		for _, Row in Ordered do PaintRow(Row, false) end
-		Object:ArrangeList()
+		for _, Row in Ordered do DrawRow(Row, false) end
+		Object:UpdateList()
 	end
 
-	local function PlayerFor(Id: number): Player?
+	local function GetPlayerFor(Id: number): Player?
 		for _, Player in Players:GetPlayers() do
 			if Player.UserId == Id then return Player end
 		end
 		return nil
 	end
 
-	local function SyncValue()
+	local function UpdateValue()
 		local Value = {}
 		for Id, Tags in Object.Tags do Value[tostring(Id)] = table.clone(Tags) end
 		Object.Value = Value
 	end
 
-	local function ApplyTag(Id: number, Tag: string, State: boolean): boolean
+	local function UpdateTag(Id: number, Tag: string, State: boolean): boolean
 		local Tags = Object.Tags[Id]
 		if State then
 			if Tags and Tags[Tag] then return false end
@@ -3033,11 +3033,11 @@ function Section:PlayerList(Options: { [string]: any }): any
 			Tags[Tag] = nil
 			if next(Tags) == nil then Object.Tags[Id] = nil end
 		end
-		SyncValue()
+		UpdateValue()
 		for _, Row in Ordered do
-			if Row.Player.UserId == Id then PaintTag(Row) end
+			if Row.Player.UserId == Id then DrawTag(Row) end
 		end
-		PaintActions()
+		DrawActions()
 		return true
 	end
 
@@ -3045,9 +3045,9 @@ function Section:PlayerList(Options: { [string]: any }): any
 		local Id = type(Player) == "number" and Player or Player.UserId
 		if State == nil then State = true end
 		State = State and true or false
-		if not ApplyTag(Id, Tag, State) then return false end
+		if not UpdateTag(Id, Tag, State) then return false end
 		if not Silent then
-			local Who = type(Player) == "table" and Player or PlayerFor(Id)
+			local Who = type(Player) == "table" and Player or GetPlayerFor(Id)
 			if Who then Changed(Object, Who, Tag, State) end
 		end
 		return true
@@ -3056,7 +3056,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 	function Object:GetTagged(Tag: string): { Player }
 		local List = {}
 		for _, Row in Ordered do
-			local Tags = TagsOf(Row.Player)
+			local Tags = GetTags(Row.Player)
 			if Tags and Tags[Tag] then table.insert(List, Row.Player) end
 		end
 		return List
@@ -3065,8 +3065,8 @@ function Section:PlayerList(Options: { [string]: any }): any
 	function Object:Select(Player: Player?)
 		local Row = Player and Rows[Player]
 		Object.Selected = Row and Player or nil
-		for _, Other in Ordered do PaintRow(Other, true) end
-		PaintActions()
+		for _, Other in Ordered do DrawRow(Other, true) end
+		DrawActions()
 		if Row and Row.Button.Visible then
 			local Top, View = Row.Button.Position.Y.Offset, ListView - 2
 			local At = Frame.CanvasPosition.Y / Runtime.Scale
@@ -3123,7 +3123,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 	for Index, Name in Actions do
 		local Entry: any = { Name = Name }
 		Entry.Button = Create("TextButton", { Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, Item.Frame)
-		Interactive(Entry.Button, "Element", "HoveredElement", "Inline")
+		SetInteractive(Entry.Button, "Element", "HoveredElement", "Inline")
 		AddGradient(Entry.Button)
 		Entry.Stroke = Entry.Button:FindFirstChildOfClass("UIStroke")
 		Bind(Entry.Stroke, "Color", function()
@@ -3138,7 +3138,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 		})
 		Entry.Meter = CreateLabel(Entry.Button, { Text = Name, TextSize = 12, W = 1000, RowH = Metrics.ButtonH - 2, TextTransparency = 1 })
 		Runtime.NoFade[Entry.Meter] = true
-		Entry.Meter:GetPropertyChangedSignal("TextBounds"):Connect(function() LayoutActions() end)
+		Entry.Meter:GetPropertyChangedSignal("TextBounds"):Connect(function() PlaceActions() end)
 		Entry.Button.MouseButton1Click:Connect(function()
 			local Player = Object.Selected
 			if not Player then return end
@@ -3154,12 +3154,12 @@ function Section:PlayerList(Options: { [string]: any }): any
 	table.insert(Win.Connections, Players.PlayerAdded:Connect(function() Sync() end))
 	table.insert(Win.Connections, Players.PlayerRemoving:Connect(function(Player: Player) Sync(Player) end))
 	table.insert(Win.ResizeJobs, function()
-		LayoutActions()
-		for _, Row in Ordered do LayoutRow(Row) end
+		PlaceActions()
+		for _, Row in Ordered do PlaceRow(Row) end
 	end)
-	LayoutActions()
+	PlaceActions()
 	Sync()
-	AddDescription(self, Item, Object, Options.Description)
+	AddDesc(self, Item, Object, Options.Description)
 	Register(self, Object, Options, Item)
 	return Object
 end
@@ -3170,7 +3170,7 @@ function Section:Row(Options: { [string]: any }?): any
 	local Item = self:CreateItem(Metrics.Row, "Row", nil, false)
 	local Row: any = { Item = Item, Cells = {}, Gap = Options.Gap or Metrics.Gap + 2 }
 
-	local function Arrange(Animated: boolean?)
+	local function UpdateRows(Animated: boolean?)
 		local Shown = {}
 		for _, Cell in Row.Cells do
 			if Cell.Item and Cell.Item.Visible then table.insert(Shown, Cell) end
@@ -3202,11 +3202,11 @@ function Section:Row(Options: { [string]: any }?): any
 	end
 
 	function Row:Layout(Animated: boolean?)
-		Arrange(Animated)
+		UpdateRows(Animated)
 		SectionRef:Layout(Animated)
 	end
 
-	local function NewCell(): any
+	local function CreateCell(): any
 		local Cell: any = { Jobs = {} }
 		Cell.Holder = Create("Frame", { Size = Offset(0, 0) }, Item.Frame)
 		Cell.Proxy = setmetatable({
@@ -3238,7 +3238,7 @@ function Section:Row(Options: { [string]: any }?): any
 			local Method = Section[Key]
 			if type(Method) ~= "function" or string.sub(Key, 1, 1) == "_" then return nil end
 			return function(_, ...: any)
-				local Cell = NewCell()
+				local Cell = CreateCell()
 				local Before = #Win.ResizeJobs
 				local Object = Method(Cell.Proxy, ...)
 				for Index = Before + 1, #Win.ResizeJobs do table.insert(Cell.Jobs, Win.ResizeJobs[Index]) end
@@ -3252,25 +3252,25 @@ function Section:Row(Options: { [string]: any }?): any
 		end,
 	})
 
-	table.insert(Win.ResizeJobs, function() Arrange(false) end)
+	table.insert(Win.ResizeJobs, function() UpdateRows(false) end)
 	Item.Visible = false
 	SectionRef:Layout(false)
 	return Row
 end
 
-local function ValueIsOn(Value: any): boolean
+local function IsOnValue(Value: any): boolean
 	if type(Value) == "table" then return next(Value) ~= nil end
 	return Value ~= nil and Value ~= false
 end
 
-local function ConditionCheck(Win: any, Source: any, Wanted: any, Missing: boolean): (() -> boolean)
+local function MakeCheck(Win: any, Source: any, Wanted: any, Missing: boolean): (() -> boolean)
 	if type(Source) == "function" then return Source end
 	return function(): boolean
 		local Object = type(Source) == "string" and Win.Flags[Source] or Source
 		if type(Object) ~= "table" then return Missing end
 		local Value = Object.Value
-		if Wanted == nil then return ValueIsOn(Value) end
-		for _, Option in OptionList(Wanted) do
+		if Wanted == nil then return IsOnValue(Value) end
+		for _, Option in ToOptionList(Wanted) do
 			if type(Value) == "table" then
 				if Value[Option] then return true end
 			elseif Value == Option then
@@ -3281,7 +3281,7 @@ local function ConditionCheck(Win: any, Source: any, Wanted: any, Missing: boole
 	end
 end
 
-local function SetItemShown(Item: any, Shown: boolean, Animated: boolean?, SkipLayout: boolean?)
+local function ShowItem(Item: any, Shown: boolean, Animated: boolean?, SkipLayout: boolean?)
 	if Item.Visible == Shown then return end
 	Item.Visible = Shown
 	Item.Fader = Item.Fader or CreateFader(Item.Frame)
@@ -3293,22 +3293,22 @@ local function SetItemShown(Item: any, Shown: boolean, Animated: boolean?, SkipL
 	else
 		Item.Frame.Visible = false
 	end
-	Item.Section.Window:CloseFloating(true)
+	Item.Section.Window:ClosePopups(true)
 	if not SkipLayout then Item.Section:Layout(Animated) end
 end
 
-local function AttachDepends(SectionRef: any, Item: any, Options: { [string]: any })
+local function AddDepends(SectionRef: any, Item: any, Options: { [string]: any })
 	local Win = SectionRef.Window
-	local Entry: any = { Item = Item, Check = ConditionCheck(Win, Options.DependsOn, Options.DependsValue, true) }
+	local Entry: any = { Item = Item, Check = MakeCheck(Win, Options.DependsOn, Options.DependsValue, true) }
 	function Entry:Update(SkipLayout: boolean?)
-		SetItemShown(self.Item, self.Check() == true, true, SkipLayout)
+		ShowItem(self.Item, self.Check() == true, true, SkipLayout)
 	end
 	table.insert(Win.Dependents, Entry)
-	SetItemShown(Item, Entry.Check() == true, false)
+	ShowItem(Item, Entry.Check() == true, false)
 end
 
-local function AttachTooltip(Win: any, Item: any, Text: string)
-	Hoverable(Item.Frame, function()
+local function AddTooltip(Win: any, Item: any, Text: string)
+	CanHover(Item.Frame, function()
 		if not Item.Locked then Win:ShowTip(Item, Text) end
 	end, function()
 		Win:HideTip(Item)
@@ -3317,7 +3317,7 @@ end
 
 local LockDim = 0.55
 
-local function ApplyLock(Win: any, Item: any)
+local function LockItem(Win: any, Item: any)
 	local On = (Item.LockManual or Item.LockCond) and true or false
 	local Overlay = Item.LockOverlay
 	if On == (Item.Locked == true) and (Overlay or not On) then return end
@@ -3325,12 +3325,12 @@ local function ApplyLock(Win: any, Item: any)
 	Item.Locked = On
 	if Item.Object then Item.Object.Locked = On end
 	if On then
-		Win:CloseFloating(true)
+		Win:ClosePopups(true)
 		Win:HideTip()
 		if not Overlay then
 			Overlay = Create("TextButton", { Name = "Locked", Bg = "Background", Size = Dim2(1, 0, 1, 0), ZIndex = 40, Active = true, BackgroundTransparency = 1 }, Item.Frame)
 			Item.LockOverlay = Overlay
-			Hoverable(Overlay, function()
+			CanHover(Overlay, function()
 				if Item.LockedReason and Item.LockedReason ~= "" then Win:ShowTip(Item, Item.LockedReason) end
 			end, function()
 				Win:HideTip(Item)
@@ -3348,7 +3348,7 @@ local function ApplyLock(Win: any, Item: any)
 	end
 end
 
-local function AttachLocked(SectionRef: any, Item: any, Object: any, Options: { [string]: any })
+local function AddLocked(SectionRef: any, Item: any, Object: any, Options: { [string]: any })
 	local Win = SectionRef.Window
 	Item.Object = Object
 	Item.LockedReason = Options.LockedReason
@@ -3356,46 +3356,46 @@ local function AttachLocked(SectionRef: any, Item: any, Object: any, Options: { 
 	function Object:SetLocked(Locked: boolean, Reason: string?)
 		if Reason ~= nil then Item.LockedReason = Reason end
 		Item.LockManual = Locked and true or false
-		ApplyLock(Win, Item)
+		LockItem(Win, Item)
 	end
 	if Options.LockedWhen ~= nil then
-		local Entry: any = { Item = Item, Check = ConditionCheck(Win, Options.LockedWhen, Options.LockedValue, false) }
+		local Entry: any = { Item = Item, Check = MakeCheck(Win, Options.LockedWhen, Options.LockedValue, false) }
 		Win.Lockers = Win.Lockers or {}
 		table.insert(Win.Lockers, Entry)
 		Item.LockCond = Entry.Check() == true
 	end
 	Object.Locked = false
-	ApplyLock(Win, Item)
+	LockItem(Win, Item)
 	Item.LockReady = true
 end
 
 for _, MethodName in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider" } do
-	local Build = Section[MethodName]
+	local CreateFn = Section[MethodName]
 	Section[MethodName] = function(SectionRef: any, Options: any, ...: any)
-		local Object = Build(SectionRef, Options, ...)
+		local Object = CreateFn(SectionRef, Options, ...)
 		local Item = type(Options) == "table" and type(Object) == "table" and Object.Item
 		if Item then
-			if Options.Tooltip then AttachTooltip(SectionRef.Window, Item, Options.Tooltip) end
-			SectionRef.Window:TrackElement(MethodName, SectionRef, Options, Object)
-			if Options.DependsOn ~= nil then AttachDepends(SectionRef, Item, Options) end
-			AttachLocked(SectionRef, Item, Object, Options)
+			if Options.Tooltip then AddTooltip(SectionRef.Window, Item, Options.Tooltip) end
+			SectionRef.Window:RegisterElement(MethodName, SectionRef, Options, Object)
+			if Options.DependsOn ~= nil then AddDepends(SectionRef, Item, Options) end
+			AddLocked(SectionRef, Item, Object, Options)
 		end
 		return Object
 	end
 end
 
-function Section:BeginSectionDrag()
+function Section:StartSectionDrag()
 	if self.Dropping then return end
-	local Win, Start = self.Window, MousePos()
+	local Win, Start = self.Window, GetMousePos()
 	local Grab = Start - self.Root.AbsolutePosition
 	local Stroke = self.Card:FindFirstChildOfClass("UIStroke")
 	local Lifted, Ghost, GhostFader = false, nil, nil
 
-	local function SlotPosition(ColumnRef: any): Vector2
+	local function GetSlotPos(ColumnRef: any): Vector2
 		return ColumnRef.Scroll.AbsolutePosition + Vec2(0, (self.Y - ColumnRef.Scroll.CanvasPosition.Y) * Runtime.Scale)
 	end
 
-	local function TargetFor(Point: Vector2): (any, number)
+	local function GetDropTarget(Point: Vector2): (any, number)
 		local Page = self.Tab
 		local Left, Right = Page.Columns[1], Page.Columns[2]
 		local Boundary = (Left.Scroll.AbsolutePosition.X + Left.Scroll.AbsoluteSize.X + Right.Scroll.AbsolutePosition.X) / 2
@@ -3415,9 +3415,9 @@ function Section:BeginSectionDrag()
 	local function Lift()
 		Lifted = true
 		self.Dragging = true
-		Win:CloseFloating()
+		Win:ClosePopups()
 		local Absolute, Size = self.Root.AbsolutePosition, self.Root.AbsoluteSize / Runtime.Scale
-		local Layer = ToLayer(Absolute)
+		local Layer = GetLayer(Absolute)
 		self.Root.Parent = Win.DragLayer
 		self.Root.Size = Offset(Size.X, self.TotalH)
 		self.Root.Position = Offset(Layer.X, Layer.Y)
@@ -3436,9 +3436,9 @@ function Section:BeginSectionDrag()
 			if (Point - Start).Magnitude < 5 then return end
 			Lift()
 		end
-		local Goal = ToLayer(Point - Grab)
+		local Goal = GetLayer(Point - Grab)
 		Animate(self.Root, "Position", Offset(Goal.X, Goal.Y), "Follow")
-		local ColumnRef, Index = TargetFor(Point)
+		local ColumnRef, Index = GetDropTarget(Point)
 		local Current = table.find(ColumnRef.Sections, self)
 		if ColumnRef ~= self.Column or Current ~= Index then
 			local Previous = self.Column
@@ -3450,7 +3450,7 @@ function Section:BeginSectionDrag()
 		end
 	end
 
-	local function Frame(Point: Vector2)
+	local function MoveFrame(Point: Vector2)
 		if not Lifted then return end
 		local ColumnRef = self.Column
 		local Scroll = ColumnRef.Scroll
@@ -3462,11 +3462,11 @@ function Section:BeginSectionDrag()
 				ColumnRef:ScrollTo(ColumnRef.Target + 8)
 			end
 		end
-		local Slot = ToLayer(SlotPosition(ColumnRef))
+		local Slot = GetLayer(GetSlotPos(ColumnRef))
 		Animate(Ghost, "Position", Offset(Slot.X, Slot.Y), "Smooth")
 	end
 
-	BeginDrag(Move, function()
+	StartDrag(Move, function()
 		if not Lifted then
 			if self.Collapsible then self:SetCollapsed(not self.Collapsed) end
 			return
@@ -3476,7 +3476,7 @@ function Section:BeginSectionDrag()
 		self.Dragging = false
 		self.Dropping = true
 		Refresh(Stroke)
-		local Goal = ToLayer(SlotPosition(ColumnRef))
+		local Goal = GetLayer(GetSlotPos(ColumnRef))
 		local Doomed = Ghost
 		GhostFader:Hide(function() Doomed:Destroy() end)
 		Animate(self.Root, "Position", Offset(Goal.X, Goal.Y), "Smooth", {
@@ -3487,7 +3487,7 @@ function Section:BeginSectionDrag()
 				self.Root.Position = Offset(0, self.Y)
 			end,
 		})
-	end, Frame)
+	end, MoveFrame)
 end
 
 function Tab:Section(Options: { [string]: any }): any
@@ -3525,19 +3525,19 @@ function Tab:Section(Options: { [string]: any }): any
 	}, Section)
 	table.insert(ColumnRef.Sections, SectionRef)
 	table.insert(Win.Sections, SectionRef)
-	local function PaintHeader()
+	local function DrawHeader()
 		Icon.Update()
 		Refresh(Title)
 		if Chevron then Chevron.Update() end
 	end
-	Hoverable(Header, function()
+	CanHover(Header, function()
 		Hovering = true
-		PaintHeader()
+		DrawHeader()
 	end, function()
 		Hovering = false
-		PaintHeader()
+		DrawHeader()
 	end)
-	Header.MouseButton1Down:Connect(function() SectionRef:BeginSectionDrag() end)
+	Header.MouseButton1Down:Connect(function() SectionRef:StartSectionDrag() end)
 	if SectionRef.Collapsible then
 		Card.ClipsDescendants = true
 		if Options.NoSave ~= true then
@@ -3551,47 +3551,47 @@ function Tab:Section(Options: { [string]: any }): any
 	return SectionRef
 end
 
-local function GuiParent(Screen: ScreenGui)
+local function GetGuiParent(Screen: ScreenGui)
 	local Ok = false
 	if Support.GetHui then Ok = pcall(function() Screen.Parent = Support.GetHui() end) end
 	if not Ok then Ok = pcall(function() Screen.Parent = Support.CoreGui end) end
 	if not Ok or not Screen.Parent then Screen.Parent = Players.LocalPlayer:WaitForChild("PlayerGui") end
 end
 
-local function Shift(Gui: GuiObject, DeltaY: number)
+local function MoveY(Gui: GuiObject, DeltaY: number)
 	if DeltaY ~= 0 then
 		Gui.Position = Gui.Position + UDim2.fromOffset(0, DeltaY)
 	end
 end
 
-local function SetupLayout(Win: any)
+local function SetLayout(Win: any)
 	Win.SidebarStart = Win.SidebarStart or Win.SidebarY
 	Win.RootTabs = Win.RootTabs or {}
 	Win.CategoryList = Win.CategoryList or {}
 end
 
-function Window:Relayout()
-	SetupLayout(self)
+function Window:RefreshLayout()
+	SetLayout(self)
 	local Y = self.SidebarStart
 	local HasTabs, AfterCategory = false, false
 
-	local function LayoutTab(TabRef: any)
+	local function UpdateTab(TabRef: any)
 		Y += AfterCategory and Metrics.CategoryToTab or Metrics.TabPitch
 		AfterCategory, HasTabs = false, true
 		local Top = Y - Metrics.TabH / 2
-		Shift(TabRef.Button, Top - TabRef.Y)
+		MoveY(TabRef.Button, Top - TabRef.Y)
 		TabRef.Y = Top
 	end
 
-	for _, TabRef in self.RootTabs do LayoutTab(TabRef) end
+	for _, TabRef in self.RootTabs do UpdateTab(TabRef) end
 
 	for _, Category in self.CategoryList do
 		local CategoryY = Y + (HasTabs and Metrics.TabToCategory or 0)
-		Shift(Category.Label, CategoryY - Category.Y)
+		MoveY(Category.Label, CategoryY - Category.Y)
 		Category.Y = CategoryY
 		Y = CategoryY
 		AfterCategory = true
-		for _, TabRef in Category.Tabs do LayoutTab(TabRef) end
+		for _, TabRef in Category.Tabs do UpdateTab(TabRef) end
 	end
 
 	self.SidebarY, self.SidebarHasTabs, self.SidebarAfterCategory = Y, HasTabs, AfterCategory
@@ -3600,17 +3600,17 @@ function Window:Relayout()
 		Place(self.Indicator, "Position", Offset(Metrics.Pad + 1, self.CurrentTab.Y + 1), false, "Soft")
 	end
 
-	if self.Holder and self.Height and self.Height < self:MinHeight() then
+	if self.Holder and self.Height and self.Height < self:GetMinHeight() then
 		if self.Moved[self.Holder] then
-			self:SetSize(self.Width, self:MinHeight())
+			self:SetSize(self.Width, self:GetMinHeight())
 		else
-			self:ApplySize(self.Width, self:MinHeight())
+			self:UpdateSize(self.Width, self:GetMinHeight())
 		end
 	end
 end
 
 function Window:Category(Name: string): any
-	SetupLayout(self)
+	SetLayout(self)
 	for _, Existing in self.CategoryList do
 		if Existing.Name == Name then
 			self.LastCategory = Existing
@@ -3625,12 +3625,12 @@ function Window:Category(Name: string): any
 	}
 	table.insert(self.CategoryList, Category)
 	self.LastCategory = Category
-	self:Relayout()
+	self:RefreshLayout()
 	return Category
 end
 
 function Window:Tab(Options: { [string]: any }): any
-	SetupLayout(self)
+	SetLayout(self)
 	local Category = Options.Category and self:Category(Options.Category) or self.LastCategory
 	local TabRef = setmetatable({ Window = self, Name = Options.Name, Category = Category and Category.Name or nil, Y = 0 }, Tab)
 	local Button = Create("TextButton", { Position = Offset(Metrics.Pad, TabRef.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
@@ -3670,23 +3670,23 @@ function Window:Tab(Options: { [string]: any }): any
 		TabRef.Columns[Index] = ColumnRef
 	end
 
-	local function Paint()
+	local function Draw()
 		TabRef.Icon.Update()
 		Refresh(TabRef.Label)
 		Animate(TabRef.Label, "Position", Offset(Hovering and not IsActive() and 35 or 33, TabRef.LabelY), "Smooth")
 	end
-	TabRef.Paint = Paint
-	Hoverable(Button, function()
+	TabRef.Draw = Draw
+	CanHover(Button, function()
 		Hovering = true
-		Paint()
+		Draw()
 	end, function()
 		Hovering = false
-		Paint()
+		Draw()
 	end)
 	Button.MouseButton1Click:Connect(function() self:SelectTab(TabRef) end)
 	table.insert(self.Tabs, TabRef)
 	table.insert(Category and Category.Tabs or self.RootTabs, TabRef)
-	self:Relayout()
+	self:RefreshLayout()
 	if not self.CurrentTab then self:SelectTab(TabRef, true) end
 	return TabRef
 end
@@ -3695,13 +3695,13 @@ function Window:SelectTab(TabRef: any, Instant: boolean?)
 	if self.CurrentTab == TabRef then return end
 	local Previous = self.CurrentTab
 	self.CurrentTab = TabRef
-	self:CloseFloating()
+	self:ClosePopups()
 	if Previous then
 		Previous.Page.Visible = false
-		Previous.Paint()
+		Previous.Draw()
 	end
 	TabRef.Page.Visible = true
-	TabRef.Paint()
+	TabRef.Draw()
 	self.Indicator.Visible = true
 	Place(self.Indicator, "Position", Offset(Metrics.Pad + 1, TabRef.Y + 1), not Instant, "Soft")
 	if not Instant then
@@ -3723,10 +3723,10 @@ function Window:SetHotkeyActive(Object: any, Active: boolean)
 		self.HotkeyEntries[Object] = Entry
 		table.insert(self.HotkeyOrder, Object)
 		Text:GetPropertyChangedSignal("TextBounds"):Connect(function()
-			Frame.Size = Offset(math.ceil(Measure(Text).X) + Metrics.Pad * 2, 24)
+			Frame.Size = Offset(math.ceil(GetTextSize(Text).X) + Metrics.Pad * 2, 24)
 		end)
 		SetText(Text, (Object.Name or "Key") .. " - " .. KeyName(Object.Key))
-		Frame.Size = Offset(math.ceil(Measure(Text).X) + Metrics.Pad * 2, 24)
+		Frame.Size = Offset(math.ceil(GetTextSize(Text).X) + Metrics.Pad * 2, 24)
 		Frame.Position = Offset(-14, 33 * #self.HotkeyOrder + 1)
 		Entry.Fader:Show()
 	elseif Entry and ShouldShow then
@@ -3753,8 +3753,8 @@ function Window:Notify(Options: any)
 	local Entry: any = { Frame = Frame, Fader = CreateFader(Frame) }
 	table.insert(self.NotifyStack, 1, Entry)
 	local function Fit()
-		Frame.Size = Offset(math.min(math.ceil(Measure(Text).X), 340) + 38, 28)
-		if Entry.Placed and not Entry.Gone then self:StackNotifications() end
+		Frame.Size = Offset(math.min(math.ceil(GetTextSize(Text).X), 340) + 38, 28)
+		if Entry.Placed and not Entry.Gone then self:PlaceNotifications() end
 	end
 	Text:GetPropertyChangedSignal("TextBounds"):Connect(Fit)
 	Fit()
@@ -3765,15 +3765,15 @@ function Window:Notify(Options: any)
 		local Position = Frame.Position
 		Animate(Frame, "Position", Offset(Position.X.Offset, Position.Y.Offset + 12), "Smooth")
 		Entry.Fader:Hide(function() Frame:Destroy() end)
-		self:StackNotifications()
+		self:PlaceNotifications()
 	end
-	self:StackNotifications()
+	self:PlaceNotifications()
 	Entry.Fader:Show()
 	if #self.NotifyStack > 6 then self.NotifyStack[#self.NotifyStack].Dismiss() end
 	task.delay(Options.Duration or 3, Entry.Dismiss)
 end
 
-function Window:StackNotifications()
+function Window:PlaceNotifications()
 	local Size = self.Screen.AbsoluteSize / Runtime.Scale
 	if Size.X <= 0 then return end
 	local Bottom = Size.Y - 44 - 8 - 28
@@ -3797,7 +3797,7 @@ function Window:CreateTip(): any
 	local Text = Create("TextLabel", { Fg = "Text", TextSize = 12, TextWrapped = true, Position = Offset(8, 6), Size = Offset(TipWidth, 200), ZIndex = 61 }, Frame)
 	local Tip = { Frame = Frame, Text = Text, Fader = CreateFader(Frame) }
 	function Tip.Fit()
-		local Bounds = Measure(Text)
+		local Bounds = GetTextSize(Text)
 		Frame.Size = Offset(math.ceil(math.min(Bounds.X, TipWidth)) + 16, math.ceil(Bounds.Y) + 12)
 	end
 	Text:GetPropertyChangedSignal("TextBounds"):Connect(Tip.Fit)
@@ -3813,7 +3813,7 @@ function Window:ShowTip(Item: any, Text: string)
 		if Tip.Token ~= Token or not self.Visible or not Item.Frame.Visible then return end
 		SetText(Tip.Text, Text)
 		Tip.Fit()
-		local P, S, Screen = ToLayer(Item.Frame.AbsolutePosition), Item.Frame.AbsoluteSize / Runtime.Scale, self.Screen.AbsoluteSize / Runtime.Scale
+		local P, S, Screen = GetLayer(Item.Frame.AbsolutePosition), Item.Frame.AbsoluteSize / Runtime.Scale, self.Screen.AbsoluteSize / Runtime.Scale
 		local Size = Tip.Frame.Size
 		local Below = Vec2(P.X, P.Y + S.Y + 6)
 		local X = math.clamp(Below.X, 4, math.max(4, Screen.X - Size.X.Offset - 4))
@@ -3833,7 +3833,7 @@ function Window:HideTip(Item: any?)
 	if Tip.Frame.Visible then Tip.Fader:Hide(nil, "Fast") end
 end
 
-local function DialogButtons(Options: { [string]: any }): { any }
+local function CreateDialogButtons(Options: { [string]: any }): { any }
 	if Options.Buttons then return Options.Buttons end
 	local Callback = Options.Callback
 	local List = {}
@@ -3867,7 +3867,7 @@ function Window:OpenDialog(Handle: any)
 	local Width = Options.Width or 320
 	self.ActiveDialog = Handle
 	self:CloseSearch()
-	self:CloseFloating()
+	self:ClosePopups()
 	self:HideTip()
 
 	local Host = Create("Frame", { Name = "DialogHost", Size = Dim2(1, 0, 1, 0), Visible = false, ZIndex = 25 }, self.Root)
@@ -3881,28 +3881,28 @@ function Window:OpenDialog(Handle: any)
 	local Fader = CreateGroupFader(Host, Overlay, 0)
 	local Buttons, Height = {}, 120
 
-	local function Spot(OffsetY: number): UDim2
+	local function GetDialogPos(OffsetY: number): UDim2
 		return Offset(Floor((self.Width - Width) / 2), Floor((self.Height - Height) / 2) + OffsetY)
 	end
 
 	local function Layout()
-		local TextHeight = (Options.Text and Options.Text ~= "") and math.ceil(Measure(Body).Y) or 0
+		local TextHeight = (Options.Text and Options.Text ~= "") and math.ceil(GetTextSize(Body).Y) or 0
 		local RowY = 42 + TextHeight + (TextHeight > 0 and 18 or 4)
 		Height = RowY + 28 + Pad * 2
 		Modal.Size = Offset(Width, Height)
 		local X = Width - Pad * 2
 		for Index = #Buttons, 1, -1 do
 			local Button = Buttons[Index]
-			Button.Width = math.max(Button.Width or 0, 76, math.ceil(Measure(Button.Text).X) + 28)
+			Button.Width = math.max(Button.Width or 0, 76, math.ceil(GetTextSize(Button.Text).X) + 28)
 			X -= Button.Width
 			Button.Button.Position = Offset(X + 1, RowY + 1)
 			Button.Button.Size = Offset(Button.Width - 2, 26)
-			Button.Text.Position = Offset(Floor((Button.Width - 2 - math.ceil(Measure(Button.Text).X)) / 2), Button.TextY)
+			Button.Text.Position = Offset(Floor((Button.Width - 2 - math.ceil(GetTextSize(Button.Text).X)) / 2), Button.TextY)
 			X -= 6
 		end
-		if Handle.Shown then Animate(Modal, "Position", Spot(0), "Smooth") end
+		if Handle.Shown then Animate(Modal, "Position", GetDialogPos(0), "Smooth") end
 	end
-	Handle.Place = function() Modal.Position = Spot(0) end
+	Handle.Place = function() Modal.Position = GetDialogPos(0) end
 
 	local function Press(Button: any)
 		if not Button.Enabled or Handle.Closed then return end
@@ -3925,7 +3925,7 @@ function Window:OpenDialog(Handle: any)
 		Handle.Close()
 	end
 
-	for Index, Spec in DialogButtons(Options) do
+	for Index, Spec in CreateDialogButtons(Options) do
 		local Button: any = { Spec = Spec, Enabled = true, Hover = false }
 		local Primary = Spec.Primary == true
 		Button.Button = Create("TextButton", {
@@ -3945,17 +3945,17 @@ function Window:OpenDialog(Handle: any)
 		})
 		Button.TextY = Button.Text.Position.Y.Offset
 		Button.Text:GetPropertyChangedSignal("TextBounds"):Connect(Layout)
-		local function Paint()
+		local function Draw()
 			Refresh(Button.Button, "Fast")
 			Refresh(Button.Stroke, "Fast")
 			Refresh(Button.Text, "Fast")
 		end
-		Hoverable(Button.Button, function()
+		CanHover(Button.Button, function()
 			Button.Hover = true
-			Paint()
+			Draw()
 		end, function()
 			Button.Hover = false
-			Paint()
+			Draw()
 		end)
 		Button.Button.MouseButton1Click:Connect(function() Press(Button) end)
 
@@ -3977,14 +3977,14 @@ function Window:OpenDialog(Handle: any)
 					Button.Enabled = true
 					SetText(Button.Text, Spec.Text or "OK")
 					Animate(Button.Fill, "BackgroundTransparency", 1, "Fast")
-					Paint()
+					Draw()
 				elseif math.ceil(Button.Remaining) ~= Shown then
 					Shown = math.ceil(Button.Remaining)
 					SetText(Button.Text, ("%s (%d)"):format(Spec.Text or "OK", Shown))
 				end
 			end
 			Runtime.Jobs[Tick] = true
-			ConnectRender()
+			RenderLoop()
 		end
 		Buttons[Index] = Button
 	end
@@ -3996,7 +3996,7 @@ function Window:OpenDialog(Handle: any)
 
 	Handle.Shut = function()
 		if self.ActiveDialog == Handle then self.ActiveDialog = nil end
-		Animate(Modal, "Position", Spot(7), "Fast")
+		Animate(Modal, "Position", GetDialogPos(7), "Fast")
 		Fader:Hide(function()
 			Host:Destroy()
 			local NextDialog = table.remove(self.DialogQueue, 1)
@@ -4005,12 +4005,12 @@ function Window:OpenDialog(Handle: any)
 	end
 
 	Handle.Shown = true
-	Modal.Position = Spot(10)
-	Animate(Modal, "Position", Spot(0), "Smooth")
+	Modal.Position = GetDialogPos(10)
+	Animate(Modal, "Position", GetDialogPos(0), "Smooth")
 	Fader:Show()
 end
 
-function Window:ApplyTheme(Name: string, Silent: boolean?)
+function Window:LoadTheme(Name: string, Silent: boolean?)
 	local Theme = Themes[Name]
 	if not Theme then return end
 	for Key, Value in Theme do Runtime.Current[Key] = Value end
@@ -4030,10 +4030,10 @@ end
 function Window:SetThemeColor(Key: string, Color: Color3)
 	Runtime.Current[Key] = Color
 	self.PendingThemeKeys[Key] = true
-	if not self.Visible then self:UpdateThemeColors(1) end
+	if not self.Visible then self:RefreshColors(1) end
 end
 
-function Window:UpdateThemeColors(Delta: number)
+function Window:RefreshColors(Delta: number)
 	self.ThemeClock += Delta
 	if next(self.PendingThemeKeys) == nil or self.ThemeClock < 1 / 30 then return end
 	self.ThemeClock = 0
@@ -4048,7 +4048,7 @@ function Window:UpdateThemeColors(Delta: number)
 end
 
 local PreloadTimeout = 3
-local function PreloadFont(Family: string)
+local function LoadFont(Family: string)
 	local Probes = {}
 	for _, Weight in { Enum.FontWeight.Regular, Enum.FontWeight.Medium, Enum.FontWeight.SemiBold, Enum.FontWeight.Bold } do
 		local Probe = Instance.new("TextLabel")
@@ -4073,7 +4073,7 @@ local function PreloadFont(Family: string)
 end
 
 local NudgePasses = { 0.1, 0.5, 1.5, 3 }
-function Window:RemeasureSoon()
+function Window:RefreshSize()
 	self.MeasureToken = {}
 	local Token = self.MeasureToken
 	task.spawn(function()
@@ -4084,9 +4084,9 @@ function Window:RemeasureSoon()
 			if self.MeasureToken ~= Token or not self.Screen or not self.Screen.Parent then return end
 			if not self.Resizing then
 				local Width, Height = self.Width, self.Height
-				self:ApplySize(Width + 1, Height)
+				self:UpdateSize(Width + 1, Height)
 				task.wait()
-				if self.Width == Width + 1 and self.Height == Height then self:ApplySize(Width, Height) end
+				if self.Width == Width + 1 and self.Height == Height then self:UpdateSize(Width, Height) end
 			end
 		end
 	end)
@@ -4094,24 +4094,24 @@ end
 
 function Window:SetCasing(Name: string, Silent: boolean?)
 	Runtime.Casing = Name
-	ApplyTextSettings()
-	self:RemeasureSoon()
+	UpdateText()
+	self:RefreshSize()
 	if not Silent then self:Notify(('Set casing to "%s".'):format(Name)) end
 end
 
 function Window:SetFont(Name: string)
 	Runtime.FontFamily = Fonts[Name] or Name
-	ApplyTextSettings()
-	self:RemeasureSoon()
+	UpdateText()
+	self:RefreshSize()
 end
 
 function Window:SetTextWeight(Name: string)
 	Runtime.BodyWeight = Enum.FontWeight[Name]
-	ApplyTextSettings()
-	self:RemeasureSoon()
+	UpdateText()
+	self:RefreshSize()
 end
 
-function Window:CloseFloating(KeepSettings: boolean?)
+function Window:ClosePopups(KeepSettings: boolean?)
 	if self.OpenDropdown then self.OpenDropdown:Toggle(false) end
 	self:ClosePopup()
 	if not KeepSettings then self:CloseSettings() end
@@ -4119,14 +4119,14 @@ end
 
 function Window:OpenSettings(Panel: any)
 	if self.ShownPanel == Panel then return end
-	self:CloseFloating()
+	self:ClosePopups()
 	self.ShownPanel = Panel
 	Panel.OpenedAt = os.clock()
 	Panel.Slide = -6
 	Panel.Follow()
 	Panel.Fader:Show()
 	Animate(Panel, "Slide", 0, "Settle", { Step = Panel.Follow })
-	Panel.Paint()
+	Panel.Draw()
 end
 
 function Window:CloseSettings()
@@ -4144,7 +4144,7 @@ function Window:CloseSettings()
 	end
 	Animate(Panel, "Slide", -4, "Fast", { Step = Panel.Follow })
 	Panel.Fader:Hide()
-	Panel.Paint()
+	Panel.Draw()
 end
 
 function Window:ClosePopup()
@@ -4161,7 +4161,7 @@ end
 function Window:OpenPopup(Popup: any, Anchor: any, Absolute: Vector2): boolean
 	if self.LastPopupAnchor == Anchor and os.clock() - self.LastPopupTime < 0.2 then return false end
 	self:ClosePopup()
-	local Point = ToLayer(Absolute)
+	local Point = GetLayer(Absolute)
 	local Viewport, Size = self.Screen.AbsoluteSize / Runtime.Scale, Popup.Frame.Size
 	local X = math.clamp(Floor(Point.X), 8, math.max(8, Viewport.X - Size.X.Offset - 8))
 	local Y = math.clamp(Floor(Point.Y), 8, math.max(8, Viewport.Y - Size.Y.Offset - 8))
@@ -4176,7 +4176,7 @@ end
 function Window:OpenKeybindMenu(Chip: Frame, Object: any)
 	local Menu = self.KeybindMenu
 	Menu.Target = Object
-	Menu.Paint(false)
+	Menu.Draw(false)
 	local P, S = Chip.AbsolutePosition, Chip.AbsoluteSize
 	self:OpenPopup(Menu, Chip, Vec2(P.X, P.Y + S.Y + Metrics.Gap))
 end
@@ -4190,26 +4190,26 @@ function Window:OpenPicker(Swatch: Frame, Color: any)
 	self:OpenPopup(Picker, Swatch, Vec2(P.X - 8, P.Y + S.Y + Metrics.Pad))
 end
 
-function Window:CreatePopupFrame(Width: number, Height: number): (Frame, TextButton, { GuiObject })
+function Window:CreatePopup(Width: number, Height: number): (Frame, TextButton, { GuiObject })
 	local Wrapper = Create("Frame", { Size = Offset(Width, Height), Visible = false, Active = true }, self.Popups)
 	local Body = Create("TextButton", { Bg = "Background", Size = Dim2(1, 0, 1, 0), Radius = Metrics.PopupRadius, Border = "Outline" }, Wrapper)
 	AddShadow(Body, "Large")
 	local Controls = {}
-	self:MakeDraggable(Body, Wrapper, function(Point: Vector2): boolean
+	self:SetDraggable(Body, Wrapper, function(Point: Vector2): boolean
 		for _, Control in Controls do
-			if Inside(Control, Point, 6) then return false end
+			if PointInside(Control, Point, 6) then return false end
 		end
 		return true
 	end)
 	return Wrapper, Body, Controls
 end
 
-function Window:BuildKeybindMenu()
+function Window:CreateKeybindMenu()
 	local Pad, Gap, RowHeight = Metrics.Pad, Metrics.Gap, Metrics.InputH
 	local Width = 202
 	local Inner = Width - Pad * 2
 	local Half = (Inner - Gap) / 2
-	local Frame, Body, Controls = self:CreatePopupFrame(Width, Pad * 2 + RowHeight * 2 + Gap)
+	local Frame, Body, Controls = self:CreatePopup(Width, Pad * 2 + RowHeight * 2 + Gap)
 	local Menu: any = { Frame = Frame, Fader = CreateGroupFader(Frame, Body, 16), Target = nil }
 	local Pill = Create("Frame", { Bg = "Accent", Size = Offset(Half - 2, RowHeight - 2), Position = Offset(Pad + Half + Gap + 1, Pad + 1), Radius = Metrics.Radius, Border = "Outline" }, Body)
 	AddGradient(Pill)
@@ -4218,7 +4218,7 @@ function Window:BuildKeybindMenu()
 	local OnHold = Create("TextButton", { Position = Offset(Pad + Half + Gap, Pad), Size = Offset(Half, RowHeight), ZIndex = 2 }, Body)
 	CreateCenteredLabel(OnHold, Half, { Text = "On Hold", RowH = RowHeight })
 	local Reset = Create("TextButton", { Position = Offset(Pad + 1, Pad + RowHeight + Gap + 1), Size = Offset(Inner - 2, RowHeight - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, Body)
-	Interactive(Reset, "Element")
+	SetInteractive(Reset, "Element")
 	AddGradient(Reset)
 	table.insert(Controls, OnToggle)
 	table.insert(Controls, OnHold)
@@ -4227,7 +4227,7 @@ function Window:BuildKeybindMenu()
 	CreateIcon(Reset, "reset", 14, "Text", "Element", { Position = Offset(Center - 32, 5) })
 	CreateLabel(Reset, { Text = "Reset", X = Center - 12, RowH = RowHeight - 2, W = 50 })
 
-	function Menu.Paint(Animated: boolean?)
+	function Menu.Draw(Animated: boolean?)
 		local Target = Menu.Target
 		if not Target then return end
 		local X = Target.Mode == "Hold" and Pad + Half + Gap or Pad
@@ -4236,14 +4236,14 @@ function Window:BuildKeybindMenu()
 	OnToggle.MouseButton1Click:Connect(function()
 		if Menu.Target then
 			Menu.Target.Mode = "Toggle"
-			Menu.Paint(true)
+			Menu.Draw(true)
 			Changed(Menu.Target, Menu.Target.Key, Menu.Target.Mode)
 		end
 	end)
 	OnHold.MouseButton1Click:Connect(function()
 		if Menu.Target then
 			Menu.Target.Mode = "Hold"
-			Menu.Paint(true)
+			Menu.Draw(true)
 			Changed(Menu.Target, Menu.Target.Key, Menu.Target.Mode)
 		end
 	end)
@@ -4254,14 +4254,14 @@ function Window:BuildKeybindMenu()
 	self.KeybindMenu = Menu
 end
 
-function Window:BuildPicker()
+function Window:CreatePicker()
 	local Pad, Gap = Metrics.Pad, Metrics.Gap
 	local Width = 216
 	local SvWidth, SvHeight, BarWidth = Width - Pad * 3 - 12, 168, 12
 	local AlphaY = Pad + SvHeight + Pad
 	local LabelY = AlphaY + BarWidth + Pad
 	local InputY = LabelY + Metrics.Row + Gap
-	local Frame, Body, Controls = self:CreatePopupFrame(Width, InputY + Metrics.InputH + Pad)
+	local Frame, Body, Controls = self:CreatePopup(Width, InputY + Metrics.InputH + Pad)
 	local Picker: any = { Frame = Frame, Fader = CreateGroupFader(Frame, Body, 16), Target = nil, H = 0, S = 0, V = 1, Alpha = 0, Dragging = false }
 
 	local Sv = Create("Frame", { BackgroundTransparency = 0, Position = Offset(Pad + 1, Pad + 1), Size = Offset(SvWidth - 2, SvHeight - 2), Radius = Metrics.Radius, Border = "Outline" }, Body)
@@ -4270,21 +4270,21 @@ function Window:BuildPicker()
 	local Black = Create("Frame", { BackgroundTransparency = 0, BackgroundColor3 = Color3.new(0, 0, 0), Size = Dim2(1, 0, 1, 0), Radius = Metrics.Radius }, Sv)
 	Create("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }, Black)
 
-	local function RingKnob(Parent: Instance): Frame
+	local function CreateRingKnob(Parent: Instance): Frame
 		local Knob = Create("Frame", { Name = "Knob", BackgroundTransparency = 0, AnchorPoint = Vec2(0.5, 0.5), Size = Offset(Metrics.PickerKnob, Metrics.PickerKnob), Radius = Full, ZIndex = 3 }, Parent)
 		local Ring = Create("UIStroke", { Thickness = 2 }, Knob)
 		Bind(Ring, "Color", "Text")
 		AddShadow(Knob, "PickerKnob")
 		return Knob
 	end
-	local SvKnob = RingKnob(Sv)
+	local SvKnob = CreateRingKnob(Sv)
 	local Hue = Create("Frame", { BackgroundTransparency = 0, BackgroundColor3 = Color3.new(1, 1, 1), Position = Offset(Pad * 2 + SvWidth + 1, Pad + 1), Size = Offset(BarWidth - 2, SvHeight - 2), Radius = Metrics.Radius, Border = "Outline" }, Body)
 	local Keys = {}
 	for Index = 0, 6 do
 		table.insert(Keys, ColorSequenceKeypoint.new(Index / 6, Color3.fromHSV((Index / 6) % 1, 1, 1)))
 	end
 	Create("UIGradient", { Rotation = 90, Color = ColorSequence.new(Keys) }, Hue)
-	local HueKnob = RingKnob(Hue)
+	local HueKnob = CreateRingKnob(Hue)
 
 	local AlphaBar = Create("Frame", { Bg = "Background", Position = Offset(Pad + 1, AlphaY + 1), Size = Offset(Width - Pad * 2 - 2, BarWidth - 2), Radius = Metrics.Radius, Border = "Outline" }, Body)
 	local AlphaClip = Create("CanvasGroup", { Name = "AlphaClip", BackgroundTransparency = 0, BackgroundColor3 = Color3.new(1, 1, 1), Size = Dim2(1, 0, 1, 0), Radius = Metrics.Radius }, AlphaBar)
@@ -4297,7 +4297,7 @@ function Window:BuildPicker()
 	end
 	local AlphaFill = Create("Frame", { BackgroundTransparency = 0, Size = Dim2(1, 0, 1, 0) }, AlphaClip)
 	Create("UIGradient", { Transparency = NumberSequence.new(0, 1) }, AlphaFill)
-	local AlphaKnob = RingKnob(AlphaBar)
+	local AlphaKnob = CreateRingKnob(AlphaBar)
 
 	CreateLabel(Body, { Text = "Animations", X = Pad, Y = LabelY })
 	local Holder = Create("Frame", { Position = Offset(Pad, InputY), Size = Offset(Width - Pad * 2, Metrics.InputH) }, Body)
@@ -4308,32 +4308,32 @@ function Window:BuildPicker()
 	local AlphaHit = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 4, BackgroundTransparency = 1 }, AlphaBar)
 
 	local Inset = (Metrics.PickerKnob + 4) / 2 - 1
-	local function Along(Scale: number): number
+	local function GetRingPos(Scale: number): number
 		return Round(Inset - Inset * 2 * Scale)
 	end
-	local function FromPointer(Value: number, Origin: number, Length: number): number
+	local function GetPointerValue(Value: number, Origin: number, Length: number): number
 		return Clamp01((Value - Origin - Inset) / (Length - Inset * 2))
 	end
 
-	local AnimDropdown = BuildDropdown(self, Holder, { Options = { "None", "Rainbow", "Pulse" }, Default = "None", Callback = function(Value: string)
+	local AnimDropdown = CreateDropdown(self, Holder, { Options = { "None", "Rainbow", "Pulse" }, Default = "None", Callback = function(Value: string)
 		if Picker.Target then Picker.Target.Animation = Value or "None" end
 	end })
 
-	local function Paint()
+	local function Draw()
 		local Color = Color3.fromHSV(Picker.H, Picker.S, Picker.V)
 		local Pure = Color3.fromHSV(Picker.H, 1, 1)
 		Sv.BackgroundColor3 = Pure
 		SvKnob.BackgroundColor3 = Color
-		SvKnob.Position = Dim2(Picker.S, Along(Picker.S), 1 - Picker.V, Along(1 - Picker.V))
-		HueKnob.Position = Dim2(0.5, 0, Picker.H, Along(Picker.H))
+		SvKnob.Position = Dim2(Picker.S, GetRingPos(Picker.S), 1 - Picker.V, GetRingPos(1 - Picker.V))
+		HueKnob.Position = Dim2(0.5, 0, Picker.H, GetRingPos(Picker.H))
 		HueKnob.BackgroundColor3 = Pure
 		AlphaFill.BackgroundColor3 = Color
-		AlphaKnob.Position = Dim2(Picker.Alpha, Along(Picker.Alpha), 0.5, 0)
+		AlphaKnob.Position = Dim2(Picker.Alpha, GetRingPos(Picker.Alpha), 0.5, 0)
 		AlphaKnob.BackgroundColor3 = Color
 	end
 
-	local function Commit()
-		Paint()
+	local function SaveColor()
+		Draw()
 		if Picker.Target then Picker.Target:Set(Color3.fromHSV(Picker.H, Picker.S, Picker.V), Picker.Alpha) end
 	end
 
@@ -4343,7 +4343,7 @@ function Window:BuildPicker()
 		local H, S, V = Target.Value:ToHSV()
 		Picker.H, Picker.S, Picker.V, Picker.Alpha = H, S, V, Target.Alpha or 0
 		AnimDropdown:Set(Target.Animation or "None", true)
-		Paint()
+		Draw()
 	end
 
 	SvHit.InputBegan:Connect(function(Input: InputObject)
@@ -4351,49 +4351,49 @@ function Window:BuildPicker()
 		Picker.Dragging = true
 		local function Update(Point: Vector2)
 			local P, S = Sv.AbsolutePosition, Sv.AbsoluteSize
-			Picker.S = FromPointer(Point.X, P.X, S.X)
-			Picker.V = 1 - FromPointer(Point.Y, P.Y, S.Y)
-			Commit()
+			Picker.S = GetPointerValue(Point.X, P.X, S.X)
+			Picker.V = 1 - GetPointerValue(Point.Y, P.Y, S.Y)
+			SaveColor()
 		end
-		Update(MousePos())
-		BeginDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
+		Update(GetMousePos())
+		StartDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
 	end)
 	HueHit.InputBegan:Connect(function(Input: InputObject)
 		if not IsClick(Input) then return end
 		Picker.Dragging = true
 		local function Update(Point: Vector2)
 			local P, S = Hue.AbsolutePosition, Hue.AbsoluteSize
-			Picker.H = FromPointer(Point.Y, P.Y, S.Y)
-			Commit()
+			Picker.H = GetPointerValue(Point.Y, P.Y, S.Y)
+			SaveColor()
 		end
-		Update(MousePos())
-		BeginDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
+		Update(GetMousePos())
+		StartDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
 	end)
 	AlphaHit.InputBegan:Connect(function(Input: InputObject)
 		if not IsClick(Input) then return end
 		Picker.Dragging = true
 		local function Update(Point: Vector2)
 			local P, S = AlphaBar.AbsolutePosition, AlphaBar.AbsoluteSize
-			Picker.Alpha = FromPointer(Point.X, P.X, S.X)
-			Commit()
+			Picker.Alpha = GetPointerValue(Point.X, P.X, S.X)
+			SaveColor()
 		end
-		Update(MousePos())
-		BeginDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
+		Update(GetMousePos())
+		StartDrag(function(Point: Vector2) Update(Point) end, function() Picker.Dragging = false end)
 	end)
 
 	self.Picker = Picker
 	Picker.Sync()
 end
 
-function Window:BuildElementMenu()
+function Window:CreateElementMenu()
 	local Pad, Gap, RowHeight = Metrics.Pad, Metrics.Gap, Metrics.InputH
 	local Width = 150
-	local Frame, Body, Controls = self:CreatePopupFrame(Width, Pad * 2 + RowHeight * 3 + Gap * 2)
+	local Frame, Body, Controls = self:CreatePopup(Width, Pad * 2 + RowHeight * 3 + Gap * 2)
 	local Menu: any = { Frame = Frame, Fader = CreateGroupFader(Frame, Body, 16), Target = nil, Rows = {}, Width = Width }
 
 	local function AddRow(Id: string, Icon: string, Text: string, Run: (any) -> ())
 		local Button = Create("TextButton", { Radius = Metrics.Radius, Size = Dim2(1, -Pad * 2, 0, RowHeight - 2), Position = Offset(Pad + 1, Pad + 1), BackgroundTransparency = 0 }, Body)
-		Interactive(Button, "Element")
+		SetInteractive(Button, "Element")
 		AddGradient(Button)
 		table.insert(Controls, Button)
 		CreateIcon(Button, Icon, 14, "Text", "Element", { Position = Offset(8, 5) })
@@ -4411,11 +4411,11 @@ function Window:BuildElementMenu()
 		local Owner = Target.MirrorOf or Target
 		if Owner.Flag and Support.SetClipboard then pcall(Support.SetClipboard, Owner.Flag) end
 	end)
-	self.ElementMenu = Menu
+	self.ContextMenu = Menu
 end
 
 function Window:OpenElementMenu(Object: any, Point: Vector2): boolean
-	local Menu = self.ElementMenu
+	local Menu = self.ContextMenu
 	local Owner = Object.MirrorOf or Object
 	local Entries = {}
 	if Object.Reset then table.insert(Entries, "Reset") end
@@ -4435,17 +4435,17 @@ function Window:OpenElementMenu(Object: any, Point: Vector2): boolean
 	return self:OpenPopup(Menu, Object.Item.Frame, Point + Vec2(2, 2))
 end
 
-function Window:ElementMenuAt(Point: Vector2): boolean
+function Window:ShowMenuAt(Point: Vector2): boolean
 	if not self.Visible or self.ActiveDialog or self.Search.Open or self.Listening or not self.CurrentTab then return false end
-	if self.ActivePopup and Inside(self.ActivePopup.Frame, Point, 6) then return false end
+	if self.ActivePopup and PointInside(self.ActivePopup.Frame, Point, 6) then return false end
 	local Dropdown = self.OpenDropdown
-	if Dropdown and Inside(Dropdown.Panel, Point) then return false end
+	if Dropdown and PointInside(Dropdown.Panel, Point) then return false end
 	local Panel = self.ShownPanel
-	local InPanel = Panel and Inside(Panel.Frame, Point)
+	local InPanel = Panel and PointInside(Panel.Frame, Point)
 	local Found, Areas = nil, math.huge
 	for Item, Object in self.MenuOwners do
 		local Frame = Item.Frame
-		if Item.Visible and Frame.Parent and Inside(Frame, Point) and IsShown(Frame) then
+		if Item.Visible and Frame.Parent and PointInside(Frame, Point) and IsVisible(Frame) then
 			local Usable
 			if InPanel then
 				Usable = Frame:IsDescendantOf(Panel.Frame)
@@ -4453,7 +4453,7 @@ function Window:ElementMenuAt(Point: Vector2): boolean
 				Usable = Frame:IsDescendantOf(self.CurrentTab.Page) and not (Panel and Frame:IsDescendantOf(Panel.Frame))
 				local Node = Frame.Parent
 				while Usable and Node and Node ~= self.CurrentTab.Page do
-					if Node:IsA("ScrollingFrame") and not Inside(Node, Point) then Usable = false end
+					if Node:IsA("ScrollingFrame") and not PointInside(Node, Point) then Usable = false end
 					Node = Node.Parent
 				end
 			end
@@ -4472,7 +4472,7 @@ function Window:ElementMenuAt(Point: Vector2): boolean
 	return self:OpenElementMenu(Found, Point)
 end
 
-function Window:BuildSearch()
+function Window:CreateSearch()
 	local Width, Height = 420, 340
 	local Overlay = Create("Frame", { Name = "Search", Size = Dim2(1, 0, 1, 0), Visible = false, ZIndex = 46 }, self.Host)
 	local Scrim = Create("TextButton", { BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, Size = Dim2(1, 0, 1, 0) }, Overlay)
@@ -4488,7 +4488,7 @@ function Window:BuildSearch()
 	local Empty = CreateLabel(List, { Fg = "InactiveText", Text = "No matches", TextSize = 13, X = 10, Y = 4, RowH = Metrics.ListRowH, Right = 8 })
 	Search.Empty = Empty
 
-	local function Collect(): { any }
+	local function GetItems(): { any }
 		local ListEntries = {}
 		for _, Item in self.Index do
 			if Item.Name and Item.Name ~= "" and Item.Section then
@@ -4500,7 +4500,7 @@ function Window:BuildSearch()
 		return ListEntries
 	end
 
-	local function Match(Entry: any, Query: string): boolean
+	local function IsMatch(Entry: any, Query: string): boolean
 		if Query == "" then return true end
 		local Haystack = string.lower(Entry.Name .. " " .. Entry.Path)
 		for Word in string.gmatch(Query, "%S+") do
@@ -4535,18 +4535,18 @@ function Window:BuildSearch()
 		for _, Row in self.Results do Row.Line:Destroy() end
 		self.Results = {}
 		local Query = string.lower(Box.Text)
-		local Matches = {}
-		for _, Entry in Collect() do
-			if Match(Entry, Query) then table.insert(Matches, Entry) end
+		local MatchSearch = {}
+		for _, Entry in GetItems() do
+			if IsMatch(Entry, Query) then table.insert(MatchSearch, Entry) end
 		end
-		table.sort(Matches, function(A: any, B: any)
+		table.sort(MatchSearch, function(A: any, B: any)
 			local AX, BX = string.lower(A.Name), string.lower(B.Name)
 			if AX ~= BX then return AX < BX end
 			return A.Path < B.Path
 		end)
-		local Limit = math.min(#Matches, 80)
+		local Limit = math.min(#MatchSearch, 80)
 		for Index = 1, Limit do
-			local Entry = Matches[Index]
+			local Entry = MatchSearch[Index]
 			local Line = Create("TextButton", {
 				Bg = "HoveredElement", BackgroundTransparency = 1, Position = Offset(0, (Index - 1) * Metrics.ListRowH + 2),
 				Size = Dim2(1, -4, 0, Metrics.ListRowH), Radius = Metrics.SmallRadius,
@@ -4555,13 +4555,13 @@ function Window:BuildSearch()
 			local Title = CreateLabel(Line, { Text = Entry.Name, X = 16, TextSize = 13, RowH = Metrics.ListRowH, Right = 8, Truncate = Enum.TextTruncate.AtEnd })
 			local Path = CreateLabel(Line, { Text = Entry.Path, X = 16, TextSize = 11, RowH = Metrics.ListRowH, Right = 8, Truncate = Enum.TextTruncate.AtEnd, Fg = "InactiveText", TextXAlignment = Enum.TextXAlignment.Right })
 			Line.MouseButton1Click:Connect(function()
-				self:SearchChoose(Entry)
+				self:PickSearch(Entry)
 			end)
 			table.insert(self.Results, { Line = Line, Title = Title, Path = Path, Entry = Entry, TitleY = Title.Position.Y.Offset })
 		end
 		List.CanvasSize = Offset(0, (4 + Limit * Metrics.ListRowH) * Runtime.Scale)
 		Empty.Visible = Limit == 0
-		Search.Entries = Matches
+		Search.Entries = MatchSearch
 		Search.Selected = 1
 		if Limit > 0 then Search:Select(1, false) end
 	end
@@ -4571,7 +4571,7 @@ function Window:BuildSearch()
 	self.Search = Search
 end
 
-function Window:SearchChoose(Entry: any)
+function Window:PickSearch(Entry: any)
 	self:CloseSearch()
 	local Item = Entry.Item
 	local TabRef = Item.Section.Tab
@@ -4590,13 +4590,13 @@ end
 function Window:OpenSearch()
 	if self.Search.Open then return end
 	self.Search.Open = true
-	self:CloseFloating()
+	self:ClosePopups()
 	self:HideTip()
 	self.Search.Overlay.Visible = true
-	self.Search.Modal.Position = self:ModalPosition(10)
+	self.Search.Modal.Position = self:GetModalPos(10)
 	self.Search.Box.Text = ""
 	self.Search:Sync()
-	Animate(self.Search.Modal, "Position", self:ModalPosition(0), "Settle")
+	Animate(self.Search.Modal, "Position", self:GetModalPos(0), "Settle")
 	self.Search.Box:CaptureFocus()
 end
 
@@ -4610,7 +4610,7 @@ end
 function Window:SetVisible(Visible: boolean)
 	if self.Visible == Visible then return end
 	self.Visible = Visible
-	self:CloseFloating()
+	self:ClosePopups()
 	self:HideTip()
 	if not Visible then self:CloseSearch() end
 	self.ModalButton.Visible = Visible
@@ -4619,17 +4619,17 @@ function Window:SetVisible(Visible: boolean)
 	else
 		self.Fader:Hide()
 	end
-	local PerFrame = self.PerFrame
-	if PerFrame then
+	local FrameLoop = self.FrameLoop
+	if FrameLoop then
 		if Visible then
-			Runtime.Jobs[PerFrame] = true
-			ConnectRender()
+			Runtime.Jobs[FrameLoop] = true
+			RenderLoop()
 		else
 			local Animated = false
 			for _, Color in self.Colors do
 				if Color.Animation == "Rainbow" or Color.Animation == "Pulse" then Animated = true break end
 			end
-			if not Animated then Runtime.Jobs[PerFrame] = nil end
+			if not Animated then Runtime.Jobs[FrameLoop] = nil end
 		end
 	end
 end
@@ -4649,7 +4649,7 @@ function Window:SetDPIScale(Percent: number): number
 	Runtime.Scale = Scale
 	self.ScaleUI.Scale = Scale
 	self.Host.Size = Dim2(1 / Scale, 0, 1 / Scale, 0)
-	self:CloseFloating()
+	self:ClosePopups()
 	for _, TabRef in self.Tabs do
 		for _, ColumnRef in TabRef.Columns do
 			local Y = ColumnRef.Scroll.CanvasPosition.Y / Previous
@@ -4658,7 +4658,7 @@ function Window:SetDPIScale(Percent: number): number
 		end
 	end
 	for _, Job in self.ResizeJobs do Job() end
-	self:PlaceOverlays()
+	self:UpdateOverlays()
 	if self.WatermarkLayout then self.WatermarkLayout() end
 	return Scale * 100
 end
@@ -4671,7 +4671,7 @@ function Window:Toggle()
 	self:SetVisible(not self.Visible)
 end
 
-function Window:Clamped(Target: GuiObject, X: number, Y: number): UDim2
+function Window:ClampPos(Target: GuiObject, X: number, Y: number): UDim2
 	local Screen, Size, Anchor = self.Screen.AbsoluteSize / Runtime.Scale, Target.AbsoluteSize / Runtime.Scale, Target.AnchorPoint
 	local Keep = math.min(60, Size.X)
 	local Left = math.clamp(X - Anchor.X * Size.X, Keep - Size.X, math.max(Keep - Size.X, Screen.X - Keep))
@@ -4679,21 +4679,21 @@ function Window:Clamped(Target: GuiObject, X: number, Y: number): UDim2
 	return Offset(Round(Left + Anchor.X * Size.X), Round(Top + Anchor.Y * Size.Y))
 end
 
-function Window:ModalPosition(OffsetY: number): UDim2
+function Window:GetModalPos(OffsetY: number): UDim2
 	return Offset(Floor((self.Width - 420) / 2), Floor((self.Height - 340) / 2) + OffsetY)
 end
 
-local function EvenClamp(Value: number, Minimum: number, Maximum: number): number
-	local Clamped = math.clamp(Floor(Value), Minimum, math.max(Minimum, Maximum))
-	return Clamped - Clamped % 2
+local function ClampEven(Value: number, Minimum: number, Maximum: number): number
+	local ClampPos = math.clamp(Floor(Value), Minimum, math.max(Minimum, Maximum))
+	return ClampPos - ClampPos % 2
 end
 
-function Window:MinHeight(): number
+function Window:GetMinHeight(): number
 	local Needed = math.ceil(self.SidebarY + Metrics.TabH / 2 + Metrics.Gap + Metrics.SearchH + Metrics.Pad + Metrics.WindowInset * 2)
-	return EvenClamp(math.max(self.MinSize.Y, Needed + Needed % 2), 0, math.huge)
+	return ClampEven(math.max(self.MinSize.Y, Needed + Needed % 2), 0, math.huge)
 end
 
-function Window:ApplySize(Width: number, Height: number)
+function Window:UpdateSize(Width: number, Height: number)
 	self.Width, self.Height = Width, Height
 	self.ColumnW = (Width - Metrics.ContentX - Metrics.Pad * 3) / 2
 	self.Holder.Size = Offset(Width, Height)
@@ -4711,37 +4711,37 @@ function Window:ApplySize(Width: number, Height: number)
 		end
 	end
 	for _, Job in self.ResizeJobs do Job() end
-	if self.Search and not self.Search.Open then self.Search.Modal.Position = self:ModalPosition(0) end
+	if self.Search and not self.Search.Open then self.Search.Modal.Position = self:GetModalPos(0) end
 end
 
 function Window:SetSize(Width: number, Height: number)
-	Width = EvenClamp(Width, self.MinSize.X, math.huge)
-	Height = EvenClamp(Height, self:MinHeight(), math.huge)
+	Width = ClampEven(Width, self.MinSize.X, math.huge)
+	Height = ClampEven(Height, self:GetMinHeight(), math.huge)
 	local Position = self.Holder.Position
 	Snap(self.Holder, "Position", Offset(Position.X.Offset + (Width - self.Width) / 2, Position.Y.Offset + (Height - self.Height) / 2))
 	self.Moved[self.Holder] = true
-	self:ApplySize(Width, Height)
+	self:UpdateSize(Width, Height)
 end
 
-function Window:BeginResize(AxisX: number, AxisY: number, OnEnd: (() -> ())?)
+function Window:StartResize(AxisX: number, AxisY: number, OnEnd: (() -> ())?)
 	if self.Search.Open then return end
-	self:CloseFloating()
-	local Start, StartWidth, StartHeight = MousePos(), self.Width, self.Height
-	local MinHeight = self:MinHeight()
+	self:ClosePopups()
+	local Start, StartWidth, StartHeight = GetMousePos(), self.Width, self.Height
+	local GetMinHeight = self:GetMinHeight()
 	local Position = self.Holder.Position
 	local Left, Top = Position.X.Offset - StartWidth / 2, Position.Y.Offset - StartHeight / 2
-	BeginDrag(function(Point: Vector2)
+	StartDrag(function(Point: Vector2)
 		local Delta, Screen = (Point - Start) / Runtime.Scale, self.Screen.AbsoluteSize / Runtime.Scale
-		local Width = AxisX == 1 and EvenClamp(StartWidth + Delta.X, self.MinSize.X, Screen.X - Left - 4) or StartWidth
-		local Height = AxisY == 1 and EvenClamp(StartHeight + Delta.Y, MinHeight, Screen.Y - Top - 4) or StartHeight
+		local Width = AxisX == 1 and ClampEven(StartWidth + Delta.X, self.MinSize.X, Screen.X - Left - 4) or StartWidth
+		local Height = AxisY == 1 and ClampEven(StartHeight + Delta.Y, GetMinHeight, Screen.Y - Top - 4) or StartHeight
 		if Width == self.Width and Height == self.Height then return end
 		self.Moved[self.Holder] = true
 		Snap(self.Holder, "Position", Offset(Left + Width / 2, Top + Height / 2))
-		self:ApplySize(Width, Height)
+		self:UpdateSize(Width, Height)
 	end, OnEnd)
 end
 
-function Window:BuildResize()
+function Window:CreateResizeHandles()
 	local Hovering, Resizing = 0, false
 	local Color = function()
 		return (Hovering > 0 or Resizing) and Runtime.Current.InactiveText or Runtime.Current.Outline
@@ -4749,7 +4749,7 @@ function Window:BuildResize()
 	local Grip = CreateIcon(self.Root, "grip", 12, Color, "Tab", { AnchorPoint = Vec2(1, 1), Position = Dim2(1, -2, 1, -2), ZIndex = 15 })
 	local function Handle(Name: string, Position: UDim2, Size: UDim2, Anchor: Vector2, AxisX: number, AxisY: number)
 		local Button = Create("TextButton", { Name = Name, AnchorPoint = Anchor, Position = Position, Size = Size, ZIndex = 16 }, self.Root)
-		Hoverable(Button, function()
+		CanHover(Button, function()
 			Hovering += 1
 			Grip.Update()
 		end, function()
@@ -4759,7 +4759,7 @@ function Window:BuildResize()
 		Button.MouseButton1Down:Connect(function()
 			Resizing, self.Resizing = true, true
 			Grip.Update()
-			self:BeginResize(AxisX, AxisY, function()
+			self:StartResize(AxisX, AxisY, function()
 				Resizing, self.Resizing = false, false
 				Grip.Update()
 			end)
@@ -4782,37 +4782,37 @@ function Window:SetShadows(Enabled: boolean)
 	end
 end
 
-function Window:MakeDraggable(Handle: GuiObject, Target: GuiObject, Allowed: ((Vector2) -> boolean)?)
+function Window:SetDraggable(Handle: GuiObject, Target: GuiObject, Allowed: ((Vector2) -> boolean)?)
 	Handle.InputBegan:Connect(function(Input: InputObject)
 		if not IsClick(Input) then return end
-		local Start, Origin = MousePos(), Target.Position
+		local Start, Origin = GetMousePos(), Target.Position
 		if Allowed and not Allowed(Start) then return end
-		BeginDrag(function(Point: Vector2)
+		StartDrag(function(Point: Vector2)
 			local Delta = (Point - Start) / Runtime.Scale
 			if Delta.Magnitude < 1 and not self.Moved[Target] then return end
 			self.Moved[Target] = true
-			Animate(Target, "Position", self:Clamped(Target, Origin.X.Offset + Delta.X, Origin.Y.Offset + Delta.Y), "Follow")
+			Animate(Target, "Position", self:ClampPos(Target, Origin.X.Offset + Delta.X, Origin.Y.Offset + Delta.Y), "Follow")
 		end)
 	end)
 end
 
-function Window:OverControl(Point: Vector2): boolean
+function Window:IsOverControl(Point: Vector2): boolean
 	if self.Search.Open then return true end
-	if self.OpenDropdown and Inside(self.OpenDropdown.Panel, Point) then return true end
-	if self.ActivePopup and Inside(self.ActivePopup.Frame, Point) then return true end
-	if self.ShownPanel and Inside(self.ShownPanel.Frame, Point) then return true end
-	if Inside(self.SearchButton, Point) then return true end
+	if self.OpenDropdown and PointInside(self.OpenDropdown.Panel, Point) then return true end
+	if self.ActivePopup and PointInside(self.ActivePopup.Frame, Point) then return true end
+	if self.ShownPanel and PointInside(self.ShownPanel.Frame, Point) then return true end
+	if PointInside(self.SearchButton, Point) then return true end
 	for _, Handle in self.ResizeHandles do
-		if Inside(Handle, Point) then return true end
+		if PointInside(Handle, Point) then return true end
 	end
 	for _, TabRef in self.Tabs do
-		if Inside(TabRef.Button, Point) then return true end
+		if PointInside(TabRef.Button, Point) then return true end
 	end
 	if self.CurrentTab then
 		for _, ColumnRef in self.CurrentTab.Columns do
-			if Inside(ColumnRef.Scroll, Point) then
+			if PointInside(ColumnRef.Scroll, Point) then
 				for _, SectionRef in ColumnRef.Sections do
-					if Inside(SectionRef.Root, Point) then return true end
+					if PointInside(SectionRef.Root, Point) then return true end
 				end
 			end
 		end
@@ -4821,11 +4821,11 @@ function Window:OverControl(Point: Vector2): boolean
 end
 
 local ConfigMemory = {}
-local function ConfigPath(Name: string): string
+local function GetConfigPath(Name: string): string
 	return "Immortal Project/" .. Name .. ".json"
 end
 
-local function EncodeValue(Object: any): any
+local function SaveValue(Object: any): any
 	local Value = Object.Value
 	if Object.Swatch then
 		Value = { Color = Object.Value:ToHex(), Alpha = Object.Alpha }
@@ -4841,7 +4841,7 @@ local function EncodeValue(Object: any): any
 	return Value
 end
 
-local function DecodeInto(Object: any, Value: any)
+local function LoadValue(Object: any, Value: any)
 	if Object.Swatch then
 		Object:Set(Color3.fromHex(Value.Color), Value.Alpha)
 	elseif Object.Chip then
@@ -4860,7 +4860,7 @@ function Window:Serialize(): string
 	local Data = {}
 	for Flag, Value in self.UnclaimedValues do Data[Flag] = Value end
 	for Flag, Object in self.Flags do
-		local Value = EncodeValue(Object)
+		local Value = SaveValue(Object)
 		if Value ~= nil then Data[Flag] = Value end
 	end
 	return HttpService:JSONEncode(Data)
@@ -4872,7 +4872,7 @@ function Window:Deserialize(Json: string): boolean
 	for Flag, Value in Data do
 		local Object = self.Flags[Flag]
 		if Object then
-			DecodeInto(Object, Value)
+			LoadValue(Object, Value)
 		else
 			self.UnclaimedValues[Flag] = Value
 		end
@@ -4893,7 +4893,7 @@ function Window:OnFlag(Flag: string, Fn: (() -> any), FireNow: boolean?): any
 		Queue = {}
 		self.PendingFlags[Flag] = Queue
 	end
-	return NewListener(Queue, Fn, FireNow)
+	return CreateListener(Queue, Fn, FireNow)
 end
 
 function Window:ListConfigs(): { string }
@@ -4919,31 +4919,31 @@ end
 
 function Window:SaveConfig(Name: string): boolean
 	local Json = self:Serialize()
-	if Support.WriteFile then return Support.WriteText(ConfigPath(Name), Json) end
+	if Support.WriteFile then return Support.WriteText(GetConfigPath(Name), Json) end
 	ConfigMemory[Name] = Json
 	return true
 end
 
 function Window:LoadConfig(Name: string): boolean
-	local Json = Support.ReadText(ConfigPath(Name)) or ConfigMemory[Name]
+	local Json = Support.ReadText(GetConfigPath(Name)) or ConfigMemory[Name]
 	if Json then return self:Deserialize(Json) end
 	return false
 end
 
 function Window:DeleteConfig(Name: string)
-	Support.DeletePath(ConfigPath(Name))
+	Support.DeletePath(GetConfigPath(Name))
 	ConfigMemory[Name] = nil
 end
 
 local AutoloadPath = "Immortal Project/autoload.txt"
 local AutoloadMemory: string? = nil
 
-local function ReadAutoload(): string?
+local function ReadAuto(): string?
 	if Support.ReadFile and Support.IsFile then return Support.ReadText(AutoloadPath) end
 	return AutoloadMemory
 end
 
-local function WriteAutoload(Name: string?)
+local function WriteAuto(Name: string?)
 	if not Support.WriteFile then
 		AutoloadMemory = Name
 	elseif Name then
@@ -4979,25 +4979,25 @@ function FavouritesStore.Write(List: { string })
 	Support.WriteText(FavouritesStore.Path, HttpService:JSONEncode(List))
 end
 
-local function CopyValue(Value: any): any
+local function CloneValue(Value: any): any
 	if type(Value) == "table" then return table.clone(Value) end
 	return Value
 end
 
-local function SnapshotOf(Object: any): any
+local function GetState(Object: any): any
 	if Object.Swatch then return { Value = Object.Value, Alpha = Object.Alpha } end
 	if Object.Chip then return { Key = Object.Key, Mode = Object.Mode } end
-	return { Value = CopyValue(Object.Value) }
+	return { Value = CloneValue(Object.Value) }
 end
 
-local function RestoreFrom(Object: any, Snapshot: any, Silent: boolean?)
+local function SetState(Object: any, State: any, Silent: boolean?)
 	if Object.Swatch then
-		Object:Set(Snapshot.Value, Snapshot.Alpha, Silent)
+		Object:Set(State.Value, State.Alpha, Silent)
 	elseif Object.Chip then
-		Object.Mode = Snapshot.Mode
-		Object:Set(Snapshot.Key)
+		Object.Mode = State.Mode
+		Object:Set(State.Key)
 	else
-		Object:Set(CopyValue(Snapshot.Value), Silent)
+		Object:Set(CloneValue(State.Value), Silent)
 	end
 end
 
@@ -5028,19 +5028,19 @@ function Section:DestroySection()
 	ColumnRef:Layout(true)
 end
 
-function Window:TrackElement(MethodName: string, SectionRef: any, Options: any, Object: any)
+function Window:RegisterElement(MethodName: string, SectionRef: any, Options: any, Object: any)
 	if not MenuKinds[MethodName] then return end
 	local Item = Object.Item
 	self.MenuOwners[Item] = Object
 	Object.MenuSpec = { Method = MethodName, Section = SectionRef, Options = Options }
 	if type(Object.Set) ~= "function" then return end
-	Object.ResetTo = SnapshotOf(Object)
-	if Object.Color then Object.Color.ResetTo = SnapshotOf(Object.Color) end
-	if Object.Keybind then Object.Keybind.ResetTo = SnapshotOf(Object.Keybind) end
+	Object.ResetTo = GetState(Object)
+	if Object.Color then Object.Color.ResetTo = GetState(Object.Color) end
+	if Object.Keybind then Object.Keybind.ResetTo = GetState(Object.Keybind) end
 	function Object:Reset()
-		RestoreFrom(Object, Object.ResetTo)
-		if Object.Color then RestoreFrom(Object.Color, Object.Color.ResetTo) end
-		if Object.Keybind then RestoreFrom(Object.Keybind, Object.Keybind.ResetTo) end
+		SetState(Object, Object.ResetTo)
+		if Object.Color then SetState(Object.Color, Object.Color.ResetTo) end
+		if Object.Keybind then SetState(Object.Keybind, Object.Keybind.ResetTo) end
 	end
 	local Flag = Object.Flag
 	if Flag and self.FavouritesOn and not self.FavMirrors[Flag] and table.find(self.Favourites, Flag) then
@@ -5054,14 +5054,14 @@ function Window:TrackElement(MethodName: string, SectionRef: any, Options: any, 
 					return table.find(self.Favourites, A.Flag) < table.find(self.Favourites, B.Flag)
 				end)
 				for _, Queued in Queue do
-					self:MirrorElement(Queued)
+					self:MirrorItem(Queued)
 				end
 			end)
 		end
 	end
 end
 
-function Window:MirrorElement(Object: any)
+function Window:MirrorItem(Object: any)
 	local Spec, Flag = Object.MenuSpec, Object.Flag
 	if not (Spec and Flag and self.FavouritesOn) or self.FavMirrors[Flag] then return end
 	local Source = Spec.Section
@@ -5083,13 +5083,13 @@ function Window:MirrorElement(Object: any)
 	local function Push()
 		if Busy or not Mirror then return end
 		Busy = true
-		RestoreFrom(Mirror, SnapshotOf(Object), true)
+		SetState(Mirror, GetState(Object), true)
 		Busy = false
 	end
 	local function Pull()
 		if Busy or not Mirror then return end
 		Busy = true
-		RestoreFrom(Object, SnapshotOf(Mirror))
+		SetState(Object, GetState(Mirror))
 		Busy = false
 	end
 
@@ -5139,7 +5139,7 @@ function Window:MirrorElement(Object: any)
 	Push()
 end
 
-function Window:UnmirrorElement(Flag: string)
+function Window:UnmirrorItem(Flag: string)
 	local Record = self.FavMirrors[Flag]
 	if not Record then return end
 	self.FavMirrors[Flag] = nil
@@ -5179,11 +5179,11 @@ function Window:Favourite(Element: any, State: boolean?): boolean
 	if State == nil then State = AtFlag == nil end
 	if State and not AtFlag then
 		table.insert(self.Favourites, Flag)
-		self:MirrorElement(Element)
+		self:MirrorItem(Element)
 		FavouritesStore.Write(self.Favourites)
 	elseif not State and AtFlag then
 		table.remove(self.Favourites, AtFlag)
-		self:UnmirrorElement(Flag)
+		self:UnmirrorItem(Flag)
 		FavouritesStore.Write(self.Favourites)
 	end
 	return State == true
@@ -5231,7 +5231,7 @@ local PluginWindowMethods = {
 	SaveConfig = true, LoadConfig = true, ListConfigs = true,
 }
 
-local function PluginNameOf(Path: string): string?
+local function GetPluginName(Path: string): string?
 	return string.match(Path, "([^/\\]+)%.luau?$")
 end
 
@@ -5254,7 +5254,7 @@ function Window:ScanPlugins()
 		local Ok, Paths = pcall(Support.ListFiles, PluginFolder)
 		if Ok and type(Paths) == "table" then
 			for _, Path in Paths do
-				local Name = PluginNameOf(Path)
+				local Name = GetPluginName(Path)
 				if Name then Add(Name, { Path = Path }) end
 			end
 		end
@@ -5381,9 +5381,9 @@ function Window:LoadPlugin(Name: string): (boolean, string?)
 		if Ok then
 			for Flag, Object in self.Flags do
 				local Value = self.UnclaimedValues[Flag]
-				if Value ~= nil and Plugin.Tab and self:OwnedByTab(Object, Plugin.Tab) then
+				if Value ~= nil and Plugin.Tab and self:IsOwnedByTab(Object, Plugin.Tab) then
 					self.UnclaimedValues[Flag] = nil
-					DecodeInto(Object, Value)
+					LoadValue(Object, Value)
 				end
 			end
 			self:PluginStatus(Plugin)
@@ -5433,7 +5433,7 @@ end
 function Window:ReloadPlugins()
 	for _, Plugin in self.Plugins do self:UnloadPlugin(Plugin.Name) end
 	self:ScanPlugins()
-	self:SyncPluginRows()
+	self:UpdatePluginRows()
 	for _, Plugin in self.Plugins do
 		Plugin.Error = nil
 		if not self.PluginsOff[Plugin.Name] then self:LoadPlugin(Plugin.Name) end
@@ -5441,7 +5441,7 @@ function Window:ReloadPlugins()
 	for _, Plugin in self.Plugins do self:PluginStatus(Plugin) end
 end
 
-function Window:OwnedByTab(Value: any, TabRef: any): boolean
+function Window:IsOwnedByTab(Value: any, TabRef: any): boolean
 	if type(Value) ~= "table" then return false end
 	local Page = TabRef.Page
 	for _, Key in { "Frame", "Swatch", "Chip", "Root", "Scroll" } do
@@ -5449,30 +5449,30 @@ function Window:OwnedByTab(Value: any, TabRef: any): boolean
 		if typeof(Inst) == "Instance" and Inst:IsDescendantOf(Page) then return true end
 	end
 	local Item = rawget(Value, "Item")
-	return type(Item) == "table" and Item ~= Value and self:OwnedByTab(Item, TabRef)
+	return type(Item) == "table" and Item ~= Value and self:IsOwnedByTab(Item, TabRef)
 end
 
 function Window:RemoveTab(TabRef: any)
 	local function Owned(Value: any): boolean
-		return self:OwnedByTab(Value, TabRef)
+		return self:IsOwnedByTab(Value, TabRef)
 	end
-	local function CleanList(List: any)
+	local function ClearList(List: any)
 		if not List then return end
 		for Index = #List, 1, -1 do
 			if Owned(List[Index]) then table.remove(List, Index) end
 		end
 	end
-	self:CloseFloating()
+	self:ClosePopups()
 	if self.Search and self.Search.Open then self:CloseSearch() end
 	if self.Listening and Owned(self.Listening) then self.Listening = nil end
 
 	for Flag, Record in self.FavMirrors do
-		if Owned(Record.Object) then self:UnmirrorElement(Flag) end
+		if Owned(Record.Object) then self:UnmirrorItem(Flag) end
 	end
-	CleanList(self.FavQueue)
+	ClearList(self.FavQueue)
 	for Flag, Object in self.Flags do
 		if Owned(Object) then
-			local Value = EncodeValue(Object)
+			local Value = SaveValue(Object)
 			if Value ~= nil then self.UnclaimedValues[Flag] = Value end
 			if Object.Listeners then
 				for _, Connection in Object.Listeners do
@@ -5490,13 +5490,13 @@ function Window:RemoveTab(TabRef: any)
 	for _, Bind in table.clone(self.Binds) do
 		if Owned(Bind) and self.HotkeyEntries[Bind] then self:SetHotkeyActive(Bind, false) end
 	end
-	CleanList(self.Binds)
-	CleanList(self.Colors)
-	CleanList(self.Index)
-	CleanList(self.Dependents)
-	CleanList(self.Lockers)
-	CleanList(self.Sections)
-	CleanList(self.Columns)
+	ClearList(self.Binds)
+	ClearList(self.Colors)
+	ClearList(self.Index)
+	ClearList(self.Dependents)
+	ClearList(self.Lockers)
+	ClearList(self.Sections)
+	ClearList(self.Columns)
 	for _, Map in { self.FlagOwners, self.MenuOwners } do
 		for Key in Map do
 			if Owned(Key) then Map[Key] = nil end
@@ -5531,10 +5531,10 @@ function Window:RemoveTab(TabRef: any)
 	end
 	TabRef.Button:Destroy()
 	TabRef.Page:Destroy()
-	self:Relayout()
+	self:RefreshLayout()
 end
 
-function Window:SyncPluginRows()
+function Window:UpdatePluginRows()
 	local SectionRef = self.PluginSection
 	if not SectionRef then return end
 	self.PluginRows = self.PluginRows or {}
@@ -5556,20 +5556,20 @@ function Window:SyncPluginRows()
 		end
 	end
 	local Empty = self.PluginEmpty and self.PluginEmpty.Item
-	if Empty and Empty.Visible ~= (#self.Plugins == 0) then SetItemShown(Empty, #self.Plugins == 0, true) end
+	if Empty and Empty.Visible ~= (#self.Plugins == 0) then ShowItem(Empty, #self.Plugins == 0, true) end
 end
 
-function Window:BuildPluginSection(TabRef: any)
+function Window:CreatePluginSection(TabRef: any)
 	local SectionRef = TabRef:Section({ Name = "Plugins", Icon = "cube", Side = 2 })
 	self.PluginSection = SectionRef
 	SectionRef:Button({ Name = "Reload Plugins", Callback = function() self:ReloadPlugins() end })
 	self.PluginEmpty = SectionRef:Paragraph({ Text = "No plugins yet. Put .lua files in " .. PluginFolder .. " and press Reload." })
-	self:SyncPluginRows()
+	self:UpdatePluginRows()
 end
 
-function Window:BuildSettings(TabRef: any)
+function Window:CreateSettings(TabRef: any)
 	local Selected
-	local Saved = ReadAutoload()
+	local Saved = ReadAuto()
 	local AutoloadOn, AutoloadName = Saved ~= nil, Saved
 	local AutoloadList
 	local Profiles = TabRef:Section({ Name = "Profiles", Icon = "cube", Side = 1 })
@@ -5609,24 +5609,24 @@ function Window:BuildSettings(TabRef: any)
 		end
 	end })
 
-	local function StoreAutoload()
-		WriteAutoload(AutoloadOn and AutoloadName or nil)
+	local function SaveAuto()
+		WriteAuto(AutoloadOn and AutoloadName or nil)
 	end
 	local Autoload = TabRef:Section({ Name = "Autoload", Icon = "cube", Side = 1 })
 	Autoload:Toggle({ Name = "Load on start", Default = AutoloadOn, NoSave = true, Callback = function(Value: boolean)
 		AutoloadOn = Value
-		StoreAutoload()
+		SaveAuto()
 	end })
 	AutoloadList = Autoload:Dropdown({ Name = "Config", Options = self:ListConfigs(), Default = Saved, Empty = "No configs yet", NoSave = true, Callback = function(Value: string?)
 		AutoloadName = Value
-		StoreAutoload()
+		SaveAuto()
 	end })
 
 	local Display = TabRef:Section({ Name = "Display", Icon = "layout", Side = 2 })
 	Display:Dropdown({ Name = "DPI Scale", Options = { "50%", "75%", "100%", "125%", "150%", "175%", "200%" }, Default = Round(Runtime.Scale * 100) .. "%", NoSave = true, Callback = function(Value: string) self:SetDPIScale(tonumber(string.match(Value, "%d+")) or 100) end })
 
 	local Theming = TabRef:Section({ Name = "Theming", Icon = "cube", Side = 2 })
-	Theming:Dropdown({ Name = "Theme", Options = ThemeOrder, Default = self.ThemeName, MaxRows = 11, NoSave = true, Callback = function(Value: string) self:ApplyTheme(Value) end })
+	Theming:Dropdown({ Name = "Theme", Options = ThemeOrder, Default = self.ThemeName, MaxRows = 11, NoSave = true, Callback = function(Value: string) self:LoadTheme(Value) end })
 	Theming:Dropdown({ Name = "Casing", Options = Casings, Default = "Normal", NoSave = true, Callback = function(Value: string) self:SetCasing(Value) end })
 	Theming:Divider()
 	for _, Pair in ThemeKeys do
@@ -5643,7 +5643,7 @@ function Window:BuildSettings(TabRef: any)
 	Menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Builder Sans", NoSave = true, Callback = function(Value: string) self:SetFont(Value) end })
 	Menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = Runtime.BodyWeight.Name, NoSave = true, Callback = function(Value: string) self:SetTextWeight(Value) end })
 
-	if self.PluginsOn then self:BuildPluginSection(TabRef) end
+	if self.PluginsOn then self:CreatePluginSection(TabRef) end
 
 	if Saved then
 		task.defer(function()
@@ -5652,7 +5652,7 @@ function Window:BuildSettings(TabRef: any)
 	end
 end
 
-function Window:BuildWatermark(Options: { [string]: any })
+function Window:CreateWatermark(Options: { [string]: any })
 	local Player = Players.LocalPlayer
 	local Frame = Create("Frame", { Bg = "Background", Size = Offset(298, 28), Radius = Metrics.FloatRadius, Border = "Outline", Active = true }, self.Host)
 	table.insert(self.LogoSpots, { Parent = Frame, Size = 20, Position = Offset(8, 4), Icon = CreateLogo(self, Frame, 20, Offset(8, 4)) })
@@ -5669,7 +5669,7 @@ function Window:BuildWatermark(Options: { [string]: any })
 	local function Layout()
 		local X = 32
 		for _, Entry in { { First, FirstSep }, { Second, SecondSep } } do
-			local Width = math.ceil(Measure(Entry[1]).X)
+			local Width = math.ceil(GetTextSize(Entry[1]).X)
 			Entry[1].Position = Offset(X, Entry[1].Position.Y.Offset)
 			X += Width + 8
 			Entry[2].Position = Offset(X, 7)
@@ -5677,34 +5677,34 @@ function Window:BuildWatermark(Options: { [string]: any })
 		end
 		UserIcon.Root.Position = Offset(X, 7)
 		X += 20
-		local Width = math.ceil(Measure(Third).X)
+		local Width = math.ceil(GetTextSize(Third).X)
 		Third.Position = Offset(X, Third.Position.Y.Offset)
 		Frame.Size = Offset(X + Width + Metrics.Pad, 28)
-		self:PlaceOverlays()
+		self:UpdateOverlays()
 	end
 	for _, Entry in { First, Second, Third } do
 		Entry:GetPropertyChangedSignal("TextBounds"):Connect(Layout)
 	end
 	self.Watermark = Frame
 	self.WatermarkLayout = Layout
-	self:MakeDraggable(Frame, Frame)
+	self:SetDraggable(Frame, Frame)
 end
 
-function Window:BuildHotkeys()
+function Window:CreateHotkeys()
 	local Holder = Create("Frame", { Size = Offset(200, 300) }, self.Host)
 	local Head = Create("Frame", { Bg = "Background", Position = Offset(1, 1), Size = Offset(88, 24), Radius = Metrics.FloatRadius, Border = "Outline", Active = true }, Holder)
 	CreateIcon(Head, "key", 14, "Accent", "Background", { Position = Offset(9, 5) })
 	local Text = CreateLabel(Head, { Text = "Hotkeys", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 31, W = 1000, RowH = 24 })
 	local function Fit()
-		Head.Size = Offset(math.ceil(Measure(Text).X) + 41, 24)
+		Head.Size = Offset(math.ceil(GetTextSize(Text).X) + 41, 24)
 	end
 	Text:GetPropertyChangedSignal("TextBounds"):Connect(Fit)
 	Fit()
 	self.Hotkeys = Holder
-	self:MakeDraggable(Head, Holder)
+	self:SetDraggable(Head, Holder)
 end
 
-function Window:PlaceOverlays()
+function Window:UpdateOverlays()
 	local Size = self.Screen.AbsoluteSize / Runtime.Scale
 	if Size.X <= 0 then return end
 	if not self.Moved[self.Holder] then self.Holder.Position = Offset(Floor(Size.X / 2), Floor(Size.Y / 2)) end
@@ -5712,7 +5712,7 @@ function Window:PlaceOverlays()
 		self.Watermark.Position = Offset(Floor((Size.X - self.Watermark.Size.X.Offset) / 2), Size.Y - 44)
 	end
 	if self.Hotkeys and not self.Moved[self.Hotkeys] then self.Hotkeys.Position = Offset(14, Floor((Size.Y - 300) / 2)) end
-	if self.NotifyStack and #self.NotifyStack > 0 then self:StackNotifications() end
+	if self.NotifyStack and #self.NotifyStack > 0 then self:PlaceNotifications() end
 end
 
 function Window:Destroy()
@@ -5746,7 +5746,7 @@ end
 
 local Immortal = { Themes = Themes, ThemeOrder = ThemeOrder, Metrics = Metrics, Fonts = Fonts }
 
-local function CountKeys(Map: any): number
+local function GetKeyCount(Map: any): number
 	local Count = 0
 	for _ in Map do Count += 1 end
 	return Count
@@ -5754,8 +5754,8 @@ end
 
 function Immortal.Stats(Win: any): { [string]: any }
 	local Stats = {
-		Animations = #Runtime.Active, Jobs = CountKeys(Runtime.Jobs), Tracked = CountKeys(Runtime.Tracks), Bound = CountKeys(Runtime.Bound),
-		Dynamic = CountKeys(Runtime.Dynamic), Cased = CountKeys(Runtime.Cased), Hovered = CountKeys(Runtime.HoverSet),
+		Animations = #Runtime.Active, Jobs = GetKeyCount(Runtime.Jobs), Tracked = GetKeyCount(Runtime.Tracks), Bound = GetKeyCount(Runtime.Bound),
+		Dynamic = GetKeyCount(Runtime.Dynamic), Cased = GetKeyCount(Runtime.Cased), Hovered = GetKeyCount(Runtime.HoverSet),
 		LoopMs = Runtime.LoopFrames > 0 and Runtime.LoopTime / Runtime.LoopFrames * 1000 or 0,
 	}
 	Runtime.LoopTime, Runtime.LoopFrames = 0, 0
@@ -5801,11 +5801,11 @@ function Immortal.new(Options: { [string]: any }?): any
 	end
 	Runtime.ThemeName = Options.Theme or "Immortal Project"
 	if Options.Font then Runtime.FontFamily = Fonts[Options.Font] or Options.Font end
-	PreloadFont(Runtime.FontFamily)
+	LoadFont(Runtime.FontFamily)
 	local MinSize = Options.MinSize or Vec2(Metrics.MinWindowW, Metrics.MinWindowH)
 	MinSize = Vec2(MinSize.X - MinSize.X % 2, MinSize.Y - MinSize.Y % 2)
 	local StartSize = Options.Size or Vec2(Metrics.WindowW, Metrics.WindowH)
-	local StartWidth, StartHeight = EvenClamp(StartSize.X, MinSize.X, math.huge), EvenClamp(StartSize.Y, MinSize.Y, math.huge)
+	local StartWidth, StartHeight = ClampEven(StartSize.X, MinSize.X, math.huge), ClampEven(StartSize.Y, MinSize.Y, math.huge)
 	local Win = setmetatable({
 		Width = StartWidth, Height = StartHeight, MinSize = MinSize, ColumnW = (StartWidth - Metrics.ContentX - Metrics.Pad * 3) / 2,
 		ResizeJobs = {}, ResizeHandles = {},
@@ -5822,12 +5822,12 @@ function Immortal.new(Options: { [string]: any }?): any
 	Win.PluginSources = type(Options.Plugins) == "table" and Options.Plugins or {}
 	Win.PluginFolderOn = Win.PluginsOn
 	Win.Plugins, Win.PluginByName, Win.PluginsOff, Win.UnclaimedValues = {}, {}, PluginStore.Read(), {}
-	ConnectRender()
+	RenderLoop()
 	Runtime.LastWindow, Runtime.Focus = Win, Win
 	if GlobalEnv then GlobalEnv.__ImmortalProjectWindow = Win end
 
 	local Screen = Create("ScreenGui", { Name = "Immortal Project", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100 })
-	GuiParent(Screen)
+	GetGuiParent(Screen)
 	Win.Screen = Screen
 	Runtime.ScreenRef = Screen
 
@@ -5853,7 +5853,7 @@ function Immortal.new(Options: { [string]: any }?): any
 	local SearchButton = Create("TextButton", {
 		Position = Dim2(0, Metrics.Pad + 1, 1, -(Metrics.Pad + Metrics.SearchH) + 1), Size = Offset(Metrics.TabW - 2, Metrics.SearchH - 2), Radius = Metrics.PillRadius, Border = "Outline", BackgroundTransparency = 0,
 	}, Sidebar)
-	Interactive(SearchButton, "Inline")
+	SetInteractive(SearchButton, "Inline")
 	Win.SearchButton = SearchButton
 	CreateIcon(SearchButton, "search", 14, "InactiveText", "Inline", { Position = Offset(6, 6) })
 	Win.SearchLabel = CreateLabel(SearchButton, { Fg = "InactiveText", Text = "Search...", X = 30, RowH = Metrics.SearchH - 2, Right = 6 })
@@ -5870,37 +5870,37 @@ function Immortal.new(Options: { [string]: any }?): any
 	Win.Dropdowns = Create("Frame", { Name = "Dropdowns", Size = Dim2(1, 0, 1, 0), ZIndex = 45 }, Host)
 	Win.Notifications = Create("Frame", { Name = "Notifications", Size = Dim2(1, 0, 1, 0), ZIndex = 50 }, Host)
 
-	Win:BuildWatermark(Options)
-	Win:BuildHotkeys()
-	Win:BuildKeybindMenu()
-	Win:BuildElementMenu()
-	Win:BuildPicker()
-	Win:BuildSearch()
+	Win:CreateWatermark(Options)
+	Win:CreateHotkeys()
+	Win:CreateKeybindMenu()
+	Win:CreateElementMenu()
+	Win:CreatePicker()
+	Win:CreateSearch()
 	table.insert(Win.ResizeJobs, function()
 		if Win.ActiveDialog and Win.ActiveDialog.Place then Win.ActiveDialog.Place() end
 	end)
-	if Options.Resizable ~= false then Win:BuildResize() end
-	Win:PlaceOverlays()
+	if Options.Resizable ~= false then Win:CreateResizeHandles() end
+	Win:UpdateOverlays()
 	Win.WatermarkLayout()
-	table.insert(Win.Connections, Screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Win:PlaceOverlays() end))
+	table.insert(Win.Connections, Screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Win:UpdateOverlays() end))
 
-	Win:MakeDraggable(Root, Holder, function(Point: Vector2) return not Win:OverControl(Point) end)
+	Win:SetDraggable(Root, Holder, function(Point: Vector2) return not Win:IsOverControl(Point) end)
 
 	table.insert(Win.Connections, UserInputService.InputBegan:Connect(function(Input: InputObject, Processed: boolean)
 		if IsClick(Input) then
-			local Point = MousePos()
+			local Point = GetMousePos()
 			local Dropdown = Win.OpenDropdown
-			local OverDropdown = Dropdown and Inside(Dropdown.Panel, Point)
+			local OverDropdown = Dropdown and PointInside(Dropdown.Panel, Point)
 			if Dropdown and not OverDropdown then
-				if Inside(Dropdown.Input, Point) then
+				if PointInside(Dropdown.Input, Point) then
 					Win.DropdownClosedBy, Win.DropdownClosedAt = Dropdown.Input, os.clock()
 				end
 				Dropdown:Toggle(false)
 			end
-			local OverPopup = Win.ActivePopup and Inside(Win.ActivePopup.Frame, Point, 6)
+			local OverPopup = Win.ActivePopup and PointInside(Win.ActivePopup.Frame, Point, 6)
 			if Win.ActivePopup and not OverDropdown and not OverPopup then Win:ClosePopup() end
 			local Panel = Win.ShownPanel
-			if Panel and not OverDropdown and not OverPopup and not Inside(Panel.Frame, Point, 6) and not Inside(Panel.Cog, Point, 3) then
+			if Panel and not OverDropdown and not OverPopup and not PointInside(Panel.Frame, Point, 6) and not PointInside(Panel.Cog, Point, 3) then
 				Win:CloseSettings()
 			end
 			Win:HideTip()
@@ -5925,7 +5925,7 @@ function Immortal.new(Options: { [string]: any }?): any
 				return
 			elseif Input.KeyCode == Enum.KeyCode.Return and not Search.Box:IsFocused() then
 				local Row = Search.Results[Search.Selected]
-				if Row then Win:SearchChoose(Row.Entry) end
+				if Row then Win:PickSearch(Row.Entry) end
 				return
 			end
 		end
@@ -5959,7 +5959,7 @@ function Immortal.new(Options: { [string]: any }?): any
 			Win:CloseSettings()
 			return
 		end
-		if Input.UserInputType == Enum.UserInputType.MouseButton2 and Win:ElementMenuAt(MousePos()) then return end
+		if Input.UserInputType == Enum.UserInputType.MouseButton2 and Win:ShowMenuAt(GetMousePos()) then return end
 		if Processed then return end
 		if Input.KeyCode == Win.MenuKey then Win:Toggle() end
 		for _, Object in Win.Binds do
@@ -5979,31 +5979,31 @@ function Immortal.new(Options: { [string]: any }?): any
 
 	table.insert(Win.Connections, UserInputService.InputChanged:Connect(function(Input: InputObject)
 		if Input.UserInputType ~= Enum.UserInputType.MouseWheel or not Win.Visible or Win.Search.Open or not Win.CurrentTab then return end
-		local Point = MousePos()
+		local Point = GetMousePos()
 		local Dropdown = Win.OpenDropdown
 		if Dropdown then
-			if Inside(Dropdown.Panel, Point) then return end
+			if PointInside(Dropdown.Panel, Point) then return end
 			Dropdown:Toggle(false)
 		end
 		for _, Target in Win.WheelTargets or {} do
 			if Target(Point, Input.Position.Z) then return end
 		end
 		for _, ColumnRef in Win.CurrentTab.Columns do
-			if Inside(ColumnRef.Scroll, Point) then
+			if PointInside(ColumnRef.Scroll, Point) then
 				ColumnRef:ScrollTo(ColumnRef.Target - Input.Position.Z * 60)
 			end
 		end
 	end))
 
 	local Clock, ColorClock = 0, 0
-	local function PerFrame(Delta: number)
+	local function FrameLoop(Delta: number)
 		Clock += Delta
 		ColorClock += Delta
-		Win:UpdateThemeColors(Delta)
+		Win:RefreshColors(Delta)
 		if Win.OpenDropdown then Win.OpenDropdown.Follow() end
 		local Panel = Win.ShownPanel
 		if Panel then
-			if os.clock() - Panel.OpenedAt > 0.6 and not Panel.InView() then
+			if os.clock() - Panel.OpenedAt > 0.6 and not Panel.IsInView() then
 				Win:CloseSettings()
 			else
 				Panel.Follow()
@@ -6025,7 +6025,7 @@ function Immortal.new(Options: { [string]: any }?): any
 				local Locked = Entry.Check() == true
 				if Locked ~= Entry.Item.LockCond then
 					Entry.Item.LockCond = Locked
-					ApplyLock(Win, Entry.Item)
+					LockItem(Win, Entry.Item)
 				end
 			end
 		end
@@ -6042,11 +6042,11 @@ function Immortal.new(Options: { [string]: any }?): any
 			end
 		end
 	end
-	Runtime.Jobs[PerFrame] = true
-	Win.PerFrame = PerFrame
-	table.insert(Win.Jobs, PerFrame)
+	Runtime.Jobs[FrameLoop] = true
+	Win.FrameLoop = FrameLoop
+	table.insert(Win.Jobs, FrameLoop)
 
-	Win:RemeasureSoon()
+	Win:RefreshSize()
 	Holder.Visible, Win.Visible = false, false
 	Win.Watermark.Visible, Win.Hotkeys.Visible = false, false
 	if Win.PluginsOn then Win:ScanPlugins() end
