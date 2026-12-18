@@ -3386,7 +3386,63 @@ local function AddLocked(SectionRef: any, Item: any, Object: any, Options: { [st
 	Item.LockReady = true
 end
 
-for _, MethodName in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider" } do
+local function FindImage(Source: any): (string, Vector2, Vector2)
+	local Text = tostring(Source)
+	if string.match(Text, "^%d+$") then return "rbxassetid://" .. Text, Vector2.zero, Vector2.zero end
+	if string.match(Text, "^rbx%a+://") then return Text, Vector2.zero, Vector2.zero end
+	if string.match(Text, "^https?://") then
+		local Path = "Immortal Project/" .. string.sub((string.gsub(Text, "%W", "")), -80) .. ".png"
+		if not Support.IsFile(Path) then
+			local Sent, Data = pcall(game.HttpGet, game, Text)
+			assert(Sent, "Image download failed: " .. Text)
+			Support.CreateFolder("Immortal Project")
+			Support.WriteFile(Path, Data)
+		end
+		return Support.GetCustomAsset(Path), Vector2.zero, Vector2.zero
+	end
+	local Url, RectOffset, RectSize = FindIcon(Text)
+	assert(Url, "Image must be a valid Roblox asset or a valid URL or a valid lucide icon.")
+	return Url, RectOffset, RectSize
+end
+
+function Section:Image(Options: { [string]: any }): any
+	local SectionRef = self
+	local Height = Options.Height or 200
+	local Item = self:CreateItem(Height, "Image", nil, false)
+	local Box = Create("Frame", {
+		Bg = "Element", BackgroundTransparency = Options.BackgroundTransparency or 0, Position = Offset(1, 1), Size = Dim2(1, -2, 1, -2),
+		Radius = Metrics.CardRadius, Border = "Outline", ClipsDescendants = true,
+	}, Item.Frame)
+	local Picture = Create("ImageLabel", {
+		Position = Offset(8, 4), Size = Dim2(1, -16, 1, -8), ImageTransparency = Options.Transparency or 0,
+		ImageColor3 = Options.Color or Color3.new(1, 1, 1), ScaleType = Options.ScaleType or Enum.ScaleType.Fit,
+	}, Box)
+	local Object: any = { Item = Item, Instance = Picture }
+
+	function Object:SetImage(Source: any)
+		Picture.Image, Picture.ImageRectOffset, Picture.ImageRectSize = FindImage(Source)
+	end
+	function Object:SetHeight(Value: number)
+		assert(Value > 0, "Height must be greater than 0.")
+		Item.Height = Value
+		Item.Frame.Size = Dim2(1, 0, 0, Value)
+		SectionRef:Layout(false)
+	end
+	function Object:SetColor(Value: Color3) Picture.ImageColor3 = Value end
+	function Object:SetRectOffset(Value: Vector2) Picture.ImageRectOffset = Value end
+	function Object:SetRectSize(Value: Vector2) Picture.ImageRectSize = Value end
+	function Object:SetScaleType(Value: Enum.ScaleType) Picture.ScaleType = Value end
+	function Object:SetTransparency(Value: number) Picture.ImageTransparency = Value end
+	function Object:SetVisible(Value: boolean) ShowItem(Item, Value, false) end
+
+	Object:SetImage(Options.Image)
+	if Options.RectOffset then Object:SetRectOffset(Options.RectOffset) end
+	if Options.RectSize then Object:SetRectSize(Options.RectSize) end
+	if Options.Visible == false then Object:SetVisible(false) end
+	return Object
+end
+
+for _, MethodName in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider", "Image" } do
 	local CreateFn = Section[MethodName]
 	Section[MethodName] = function(SectionRef: any, Options: any, ...: any)
 		local Object = CreateFn(SectionRef, Options, ...)
