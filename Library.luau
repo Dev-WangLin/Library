@@ -4820,7 +4820,8 @@ function Window:CreateResizeHandles()
 	local Color = function()
 		return (Hovering > 0 or Resizing) and Runtime.Current.InactiveText or Runtime.Current.Outline
 	end
-	local Grip = CreateIcon(self.Root, "grip", 12, Color, "Tab", { AnchorPoint = Vec2(1, 1), Position = Dim2(1, -2, 1, -2), ZIndex = 15 })
+	local Grip = CreateIcon(self.Root, "rbxassetid://110003049542328", 12, Color, "Tab", { AnchorPoint = Vec2(1, 1), Position = Dim2(1, -2, 1, -2), ZIndex = 15 })
+	Grip.Image.ImageRectOffset, Grip.Image.ImageRectSize, Grip.Image.Rotation = Vec2(350, 575), Vec2(24, 24), 180
 	local function Handle(Name: string, Position: UDim2, Size: UDim2, Anchor: Vector2, AxisX: number, AxisY: number)
 		local Button = Create("TextButton", { Name = Name, AnchorPoint = Anchor, Position = Position, Size = Size, ZIndex = 16 }, self.Root)
 		CanHover(Button, function()
