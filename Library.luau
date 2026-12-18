@@ -700,6 +700,12 @@ local function TakeFlag(Win: any, Flag: string, Object: any)
 	end
 end
 
+local function ToPixel(Value: number): number
+	local Step = 1
+	while math.abs(Step * Runtime.Scale - Round(Step * Runtime.Scale)) > 1e-4 do Step += 1 end
+	return Round(Value / Step) * Step
+end
+
 local function Clamp01(Value: number): number
 	return math.clamp(Value, 0, 1)
 end
@@ -2063,9 +2069,11 @@ local function CreateDropdown(Win: any, Parent: Instance, Options: { [string]: a
 			Refresh(Row.Button, Preset)
 		end
 		SetText(ValueLabel, GetCaption())
+		if Dropdown.Redraw then Dropdown.Redraw() end
 	end
 
 	local function Rebuild()
+		if Options.Custom then return Draw(false) end
 		for _, Row in Rows do Row.Button:Destroy() end
 		Rows = {}
 		local Count = #Dropdown.Options
@@ -2181,8 +2189,17 @@ local function CreateDropdown(Win: any, Parent: Instance, Options: { [string]: a
 	Dropdown.Input, Dropdown.Panel = Input, Panel
 	Input.MouseButton1Click:Connect(function()
 		if Win.DropdownClosedBy == Input and os.clock() - Win.DropdownClosedAt < 0.25 then return end
+		if Dropdown.Popup then
+			Win:OpenPopup(Dropdown.Popup, Input, Input.AbsolutePosition + Vec2(0, Input.AbsoluteSize.Y + Metrics.Gap * Runtime.Scale))
+			return
+		end
 		Dropdown:Toggle()
 	end)
+	if Options.Custom then
+		local Frame, Body, Controls = Win:CreatePopup(Options.Width, Options.Height)
+		Dropdown.Popup = { Frame = Frame, Fader = CreateGroupFader(Frame, Body, 16) }
+		Options.Custom(Body, Dropdown, Runtime.Current, Controls)
+	end
 	Rebuild()
 	return Dropdown
 end
@@ -4165,6 +4182,7 @@ function Window:OpenPopup(Popup: any, Anchor: any, Absolute: Vector2): boolean
 	local Viewport, Size = self.Screen.AbsoluteSize / Runtime.Scale, Popup.Frame.Size
 	local X = math.clamp(Floor(Point.X), 8, math.max(8, Viewport.X - Size.X.Offset - 8))
 	local Y = math.clamp(Floor(Point.Y), 8, math.max(8, Viewport.Y - Size.Y.Offset - 8))
+	X, Y = ToPixel(X), ToPixel(Y)
 	Popup.Anchor = Anchor
 	Popup.Frame.Position = Offset(X, Y - 6)
 	Animate(Popup.Frame, "Position", Offset(X, Y), "Settle")
@@ -4676,7 +4694,7 @@ function Window:ClampPos(Target: GuiObject, X: number, Y: number): UDim2
 	local Keep = math.min(60, Size.X)
 	local Left = math.clamp(X - Anchor.X * Size.X, Keep - Size.X, math.max(Keep - Size.X, Screen.X - Keep))
 	local Top = math.clamp(Y - Anchor.Y * Size.Y, 0, math.max(0, Screen.Y - 30))
-	return Offset(Round(Left + Anchor.X * Size.X), Round(Top + Anchor.Y * Size.Y))
+	return Offset(ToPixel(Left + Anchor.X * Size.X), ToPixel(Top + Anchor.Y * Size.Y))
 end
 
 function Window:GetModalPos(OffsetY: number): UDim2
