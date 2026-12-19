@@ -10,6 +10,7 @@ Pathfinding.__index = Pathfinding
 
 local Upright = CFrame.Angles(0, 0, math.pi / 2)
 local Sideways = CFrame.Angles(0, math.pi / 2, 0)
+local Corners = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 local Directions = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
 local Colors = { Walk = Color3.fromRGB(255, 11, 98), Jump = Color3.new(1, 1, 1), Drop = Color3.fromRGB(255, 110, 165) }
 local Layers = { { Width = 0.06, Transparency = 0, White = true }, { Width = 0.2, Transparency = 0.35 }, { Width = 0.6, Transparency = 0.8 } }
@@ -142,11 +143,21 @@ function Pathfinding:IsClear(X, Z, Bottom, Top, Radius)
 	return #Workspace:GetPartsInPart(Probe, self.Overlap) == 0
 end
 
+function Pathfinding:HasFooting(X, Z, Y)
+	local Half = self.Cell / 2
+	for _, Corner in Corners do
+		if not self:GetFloor(X + Corner[1] * Half, Z + Corner[2] * Half, Y + self.Step, Y - self.Step) then
+			return false
+		end
+	end
+	return true
+end
+
 function Pathfinding:CanStand(Ix, Iz, Y)
 	local Key = GetKey(Ix, Iz, Y)
 	if self.Stands[Key] == nil then
 		local X, Z, Bottom, Top = Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height
-		self.Stands[Key] = if self:IsClear(X, Z, Bottom, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom, Top, self.Radius) then self.Options.Tight or 3 else false
+		self.Stands[Key] = if not self:HasFooting(X, Z, Y) then false elseif self:IsClear(X, Z, Bottom, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom, Top, self.Radius) then self.Options.Tight or 3 else false
 	end
 	return self.Stands[Key]
 end
@@ -181,7 +192,7 @@ function Pathfinding:AddLeap(Node, Dx, Dz, Visit)
 	local Reach = self.Speed * 2 * self.Jump / self.Gravity
 	for Distance = 2, math.floor(Reach / (Cell * math.sqrt(Dx * Dx + Dz * Dz))) do
 		local Ix, Iz = Node.Ix + Dx * Distance, Node.Iz + Dz * Distance
-		local Land = self:GetCellFloor(self.Lands, Ix, Iz, Node.Y + self.Apex, Node.Y - self.Step)
+		local Land = self:GetCellFloor(self.Lands, Ix, Iz, Node.Y + self.Apex, Node.Y - self.MaxDrop)
 		if Land and self:CanStand(Ix, Iz, Land) then
 			local Time = self:GetAirTime(Land - Node.Y)
 			local Run = Vector2.new(Ix * Cell - Node.X, Iz * Cell - Node.Z).Magnitude
