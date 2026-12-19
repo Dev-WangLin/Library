@@ -225,7 +225,7 @@ function Pathfinding:CanWalk(From, To, Radius)
 		self:Pause()
 		local X, Z = From.X + Run.X * Index / Count, From.Z + Run.Z * Index / Count
 		local Floor = self:GetFloor(X, Z, Y + self.Step + 0.05, Y - self.Step)
-		if not Floor or not self:IsClear(X, Z, Floor + self.Step, Floor + self.Height, Radius) then
+		if not Floor or math.abs(Floor - From.Y - (To.Y - From.Y) * Index / Count) > self.Step or not self:IsClear(X, Z, Floor + self.Step, Floor + self.Height, Radius) then
 			return false
 		end
 		Y = Floor
