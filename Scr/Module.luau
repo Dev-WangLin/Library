@@ -145,9 +145,17 @@ end
 function Pathfinding:CanStand(Ix, Iz, Y)
 	local Key = GetKey(Ix, Iz, Y)
 	if self.Stands[Key] == nil then
-		self.Stands[Key] = self:IsClear(Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height, self.Wide)
+		local X, Z, Bottom, Top = Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height
+		self.Stands[Key] = if self:IsClear(X, Z, Bottom, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom, Top, self.Radius) then self.Options.Tight or 3 else false
 	end
 	return self.Stands[Key]
+end
+
+function Pathfinding:Pause()
+	if os.clock() - self.Clock > (self.Options.Budget or 0.002) then
+		task.wait()
+		self.Clock = os.clock()
+	end
 end
 
 function Pathfinding:GetAirTime(Rise)
@@ -192,15 +200,17 @@ function Pathfinding:Expand(Node, Visit)
 		local Ix, Iz = Node.Ix + Dx, Node.Iz + Dz
 		local Run = Vector2.new(Ix * Cell - Node.X, Iz * Cell - Node.Z).Magnitude
 		local Low = self:GetCellFloor(self.Lows, Ix, Iz, Node.Y + Step + 0.05, Node.Y - self.MaxDrop)
-		if Low and Low >= Node.Y - Step and self:CanStand(Ix, Iz, Low) then
-			Visit(Node, Ix, Iz, Low, "Walk", Run / self.Speed)
+		local Stand = Low and self:CanStand(Ix, Iz, Low)
+		if Stand and Low >= Node.Y - Step then
+			Visit(Node, Ix, Iz, Low, "Walk", Run / self.Speed * Stand)
 		else
-			if Low and self:CanStand(Ix, Iz, Low) and self:IsClear(Ix * Cell, Iz * Cell, Low + Step, Node.Y + self.Height, self.Wide) then
-				Visit(Node, Ix, Iz, Low, "Drop", Run / self.Speed + math.sqrt(2 * (Node.Y - Low) / self.Gravity))
+			if Stand and self:IsClear(Ix * Cell, Iz * Cell, Low + Step, Node.Y + self.Height, self.Radius) then
+				Visit(Node, Ix, Iz, Low, "Drop", (Run / self.Speed + math.sqrt(2 * (Node.Y - Low) / self.Gravity)) * Stand)
 			end
 			local High = self:GetCellFloor(self.Highs, Ix, Iz, Node.Y + self.JumpHeight, Node.Y + Step)
-			if High and self:CanStand(Ix, Iz, High) and self:IsClear(Node.X, Node.Z, Node.Y + Step, High + self.Height, self.Wide) then
-				Visit(Node, Ix, Iz, High, "Jump", math.max(self:GetAirTime(High - Node.Y), Run / self.Speed))
+			local Land = High and self:CanStand(Ix, Iz, High)
+			if Land and self:IsClear(Node.X, Node.Z, Node.Y + Step, High + self.Height, self.Radius) then
+				Visit(Node, Ix, Iz, High, "Jump", math.max(self:GetAirTime(High - Node.Y), Run / self.Speed) * Land)
 			end
 			self:AddLeap(Node, Dx, Dz, Visit)
 		end
@@ -212,6 +222,7 @@ function Pathfinding:CanWalk(From, To, Radius)
 	local Count = math.ceil(Run.Magnitude / (self.Cell * 0.5))
 	local Y = From.Y
 	for Index = 1, Count do
+		self:Pause()
 		local X, Z = From.X + Run.X * Index / Count, From.Z + Run.Z * Index / Count
 		local Floor = self:GetFloor(X, Z, Y + self.Step + 0.05, Y - self.Step)
 		if not Floor or not self:IsClear(X, Z, Floor + self.Step, Floor + self.Height, Radius) then
@@ -332,6 +343,7 @@ function Pathfinding:GetPocket(Spot, Limit)
 		end
 	end
 	while Index < #Queue do
+		self:Pause()
 		Index += 1
 		if Index > Limit then
 			return
@@ -345,6 +357,7 @@ function Pathfinding:FindSpot(Goal)
 	local Cell, Reach, Spots, Pocket = self.Cell, self.Options.Reach or 16, {}, {}
 	for Ix = math.round((Goal.X - Reach) / Cell), math.round((Goal.X + Reach) / Cell) do
 		for Iz = math.round((Goal.Z - Reach) / Cell), math.round((Goal.Z + Reach) / Cell) do
+			self:Pause()
 			local Y = self:GetCellFloor(self.Lows, Ix, Iz, Goal.Y + self.Step + 0.05, Goal.Y - self.MaxDrop)
 			local Spot = Y and Vector3.new(Ix * Cell, Y, Iz * Cell)
 			if Spot and (Spot - Goal).Magnitude <= Reach and self:CanStand(Ix, Iz, Y) then
@@ -383,6 +396,7 @@ function Pathfinding:Find(Goal)
 	if not GoalFloor then
 		return nil, "No floor at goal"
 	end
+	self.Clock = os.clock()
 	local Spot = self:FindSpot(GoalFloor.Position)
 	if not Spot then
 		return nil, "Nowhere to stand near goal"
@@ -401,9 +415,9 @@ function Pathfinding:Find(Goal)
 			return
 		end
 		Node.G, Node.Parent, Node.Kind = G, From, Kind
-		Push(Heap, { F = G + Vector2.new(Spot.X - Node.X, Spot.Z - Node.Z).Magnitude * 1.001 / Speed, Node = Node })
+		Push(Heap, { F = G + Vector2.new(Spot.X - Node.X, Spot.Z - Node.Z).Magnitude * (Options.Weight or 1.3) / Speed, Node = Node })
 	end
-	local Count, Clock, Best, BestLeft = 0, os.clock(), First, math.huge
+	local Count, Best, BestLeft = 0, First, math.huge
 	local function Finish(Node, Partial)
 		local Path = self:Build(Node)
 		Path.Searched, Path.Spot, Path.Partial = Count, Spot, Partial
@@ -425,10 +439,7 @@ function Pathfinding:Find(Goal)
 				return if Best ~= First then Finish(Best, true) else nil, "Searched " .. Count .. " nodes"
 			end
 			self:Expand(Node, Visit)
-			if os.clock() - Clock > (Options.Budget or 0.004) then
-				task.wait()
-				Clock = os.clock()
-			end
+			self:Pause()
 		end
 	end
 	if Best ~= First then
