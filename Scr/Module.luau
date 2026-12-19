@@ -401,21 +401,28 @@ function Pathfinding:Find(Goal)
 			return
 		end
 		Node.G, Node.Parent, Node.Kind = G, From, Kind
-		Push(Heap, { F = G + Vector2.new(Spot.X - Node.X, Spot.Z - Node.Z).Magnitude / Speed, Node = Node })
+		Push(Heap, { F = G + Vector2.new(Spot.X - Node.X, Spot.Z - Node.Z).Magnitude * 1.001 / Speed, Node = Node })
 	end
-	local Count, Clock = 0, os.clock()
+	local Count, Clock, Best, BestLeft = 0, os.clock(), First, math.huge
+	local function Finish(Node, Partial)
+		local Path = self:Build(Node)
+		Path.Searched, Path.Spot, Path.Partial = Count, Spot, Partial
+		return Path
+	end
 	while #Heap > 0 do
 		local Node = Pop(Heap).Node
 		if not Node.Closed then
 			Node.Closed = true
 			if Node.Ix == Ix and Node.Iz == Iz and math.abs(Spot.Y - Node.Y) <= self.Step then
-				local Path = self:Build(Node)
-				Path.Searched, Path.Spot = Count, Spot
-				return Path
+				return Finish(Node, false)
+			end
+			local Left = Vector2.new(Spot.X - Node.X, Spot.Z - Node.Z).Magnitude
+			if Left < BestLeft then
+				Best, BestLeft = Node, Left
 			end
 			Count += 1
-			if Count > (Options.MaxNodes or 60000) then
-				return nil, "Searched " .. Count .. " nodes"
+			if Count > (Options.MaxNodes or 12000) then
+				return if Best ~= First then Finish(Best, true) else nil, "Searched " .. Count .. " nodes"
 			end
 			self:Expand(Node, Visit)
 			if os.clock() - Clock > (Options.Budget or 0.004) then
@@ -423,6 +430,9 @@ function Pathfinding:Find(Goal)
 				Clock = os.clock()
 			end
 		end
+	end
+	if Best ~= First then
+		return Finish(Best, true)
 	end
 	return nil, "No path"
 end
