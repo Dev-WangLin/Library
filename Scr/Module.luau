@@ -117,26 +117,33 @@ function Pathfinding:Update()
 	self.MaxDrop = Options.MaxDrop or 16
 	self.Cell = Options.Cell or 1
 	self.Slope = math.cos(math.rad(Humanoid.MaxSlopeAngle))
-	self.Lows, self.Highs, self.Lands, self.Stands = {}, {}, {}, {}
+	self.Lows, self.Highs, self.Lands, self.Stands, self.Grades = {}, {}, {}, {}, {}
 	return Floor.Position
 end
 
 function Pathfinding:GetFloor(X, Z, Top, Bottom)
 	local Hit = Workspace:Raycast(Vector3.new(X, Top, Z), Vector3.new(0, Bottom - Top, 0), self.Params)
 	if Hit and Hit.Normal.Y >= self.Slope and Hit.Material ~= Enum.Material.Water then
-		return Hit.Position.Y
+		return Hit.Position.Y, math.sqrt(math.max(1 - Hit.Normal.Y ^ 2, 0)) / Hit.Normal.Y
 	end
 end
 
 function Pathfinding:GetCellFloor(Cache, Ix, Iz, Top, Bottom)
 	local Key = GetKey(Ix, Iz, Top)
 	if Cache[Key] == nil then
-		Cache[Key] = self:GetFloor(Ix * self.Cell, Iz * self.Cell, Top, Bottom) or false
+		local Y, Grade = self:GetFloor(Ix * self.Cell, Iz * self.Cell, Top, Bottom)
+		Cache[Key] = Y or false
+		if Y then
+			self.Grades[GetKey(Ix, Iz, Y)] = Grade
+		end
 	end
 	return Cache[Key] or nil
 end
 
 function Pathfinding:IsClear(X, Z, Bottom, Top, Radius)
+	if Top <= Bottom then
+		return false
+	end
 	local Probe = self.Probe
 	Probe.Size = Vector3.new(Top - Bottom, Radius * 2, Radius * 2)
 	Probe.CFrame = CFrame.new(X, (Bottom + Top) / 2, Z) * Upright
@@ -156,14 +163,14 @@ end
 function Pathfinding:CanStand(Ix, Iz, Y)
 	local Key = GetKey(Ix, Iz, Y)
 	if self.Stands[Key] == nil then
-		local X, Z, Bottom, Top = Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height
-		self.Stands[Key] = if not self:HasFooting(X, Z, Y) then false elseif self:IsClear(X, Z, Bottom, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom, Top, self.Radius) then self.Options.Tight or 3 else false
+		local X, Z, Bottom, Top, Grade = Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height, self.Grades[Key] or 0
+		self.Stands[Key] = if not self:HasFooting(X, Z, Y) then false elseif self:IsClear(X, Z, Bottom + self.Wide * Grade, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom + self.Radius * Grade, Top, self.Radius) then self.Options.Tight or 3 else false
 	end
 	return self.Stands[Key]
 end
 
 function Pathfinding:Pause()
-	if os.clock() - self.Clock > (self.Options.Budget or 0.002) then
+	if self.Thread == coroutine.running() and os.clock() - self.Clock > (self.Options.Budget or 0.002) then
 		task.wait()
 		self.Clock = os.clock()
 	end
@@ -212,7 +219,7 @@ function Pathfinding:Expand(Node, Visit)
 		local Run = Vector2.new(Ix * Cell - Node.X, Iz * Cell - Node.Z).Magnitude
 		local Low = self:GetCellFloor(self.Lows, Ix, Iz, Node.Y + Step + 0.05, Node.Y - self.MaxDrop)
 		local Stand = Low and self:CanStand(Ix, Iz, Low)
-		if Stand and Low >= Node.Y - Step then
+		if Stand and Low >= Node.Y - Step - Run * (self.Grades[GetKey(Ix, Iz, Low)] or 0) then
 			Visit(Node, Ix, Iz, Low, "Walk", Run / self.Speed * Stand)
 		else
 			if Stand and self:IsClear(Ix * Cell, Iz * Cell, Low + Step, Node.Y + self.Height, self.Radius) then
@@ -220,7 +227,9 @@ function Pathfinding:Expand(Node, Visit)
 			end
 			local High = self:GetCellFloor(self.Highs, Ix, Iz, Node.Y + self.JumpHeight, Node.Y + Step)
 			local Land = High and self:CanStand(Ix, Iz, High)
-			if Land and self:IsClear(Node.X, Node.Z, Node.Y + Step, High + self.Height, self.Radius) then
+			if Land and High - Node.Y <= Step + Run * (self.Grades[GetKey(Ix, Iz, High)] or 0) then
+				Visit(Node, Ix, Iz, High, "Walk", Run / self.Speed * Land)
+			elseif Land and self:IsClear(Node.X, Node.Z, Node.Y + Step, High + self.Height, self.Radius) then
 				Visit(Node, Ix, Iz, High, "Jump", math.max(self:GetAirTime(High - Node.Y), Run / self.Speed) * Land)
 			end
 			self:AddLeap(Node, Dx, Dz, Visit)
@@ -228,15 +237,15 @@ function Pathfinding:Expand(Node, Visit)
 	end
 end
 
-function Pathfinding:CanWalk(From, To, Radius)
+function Pathfinding:CanWalk(From, To, Radius, Hug)
 	local Run = (To - From) * Vector3.new(1, 0, 1)
 	local Count = math.ceil(Run.Magnitude / (self.Cell * 0.5))
 	local Y = From.Y
 	for Index = 1, Count do
 		self:Pause()
 		local X, Z = From.X + Run.X * Index / Count, From.Z + Run.Z * Index / Count
-		local Floor = self:GetFloor(X, Z, Y + self.Step + 0.05, Y - self.Step)
-		if not Floor or math.abs(Floor - From.Y - (To.Y - From.Y) * Index / Count) > self.Step or not self:IsClear(X, Z, Floor + self.Step, Floor + self.Height, Radius) then
+		local Floor, Grade = self:GetFloor(X, Z, Y + self.Step + 0.05, Y - self.Step)
+		if not Floor or Hug and math.abs(Floor - From.Y - (To.Y - From.Y) * Index / Count) > self.Step or not self:IsClear(X, Z, Floor + self.Step + Radius * Grade, Floor + self.Height, Radius) then
 			return false
 		end
 		Y = Floor
@@ -248,7 +257,7 @@ function Pathfinding:CanCurve(From, Control, To)
 	local Last = From
 	for Index = 1, 8 do
 		local Point = GetPoint(From, Control, To, Index / 8)
-		if not self:CanWalk(Last, Point, self.Radius) then
+		if not self:CanWalk(Last, Point, self.Radius, true) then
 			return false
 		end
 		Last = Point
@@ -260,14 +269,14 @@ function Pathfinding:Smooth(Run)
 	local Points, Index = { Run[1] }, 1
 	while Index < #Run do
 		local Good, Jump = Index + 1, 1
-		while Good + Jump <= #Run and self:CanWalk(Run[Index], Run[Good + Jump], self.Wide) do
+		while Good + Jump <= #Run and self:CanWalk(Run[Index], Run[Good + Jump], self.Wide, true) do
 			Good += Jump
 			Jump *= 2
 		end
 		local Bad = math.min(Good + Jump, #Run + 1)
 		while Bad - Good > 1 do
 			local Middle = (Good + Bad) // 2
-			if self:CanWalk(Run[Index], Run[Middle], self.Wide) then
+			if self:CanWalk(Run[Index], Run[Middle], self.Wide, true) then
 				Good = Middle
 			else
 				Bad = Middle
@@ -407,7 +416,7 @@ function Pathfinding:Find(Goal)
 	if not GoalFloor then
 		return nil, "No floor at goal"
 	end
-	self.Clock = os.clock()
+	self.Clock, self.Thread = os.clock(), coroutine.running()
 	local Spot = self:FindSpot(GoalFloor.Position)
 	if not Spot then
 		return nil, "Nowhere to stand near goal"
