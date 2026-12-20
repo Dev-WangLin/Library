@@ -82,7 +82,29 @@ function Pathfinding.new(Character, Options)
 	Self.Overlap.RespectCanCollide, Self.Overlap.MaxParts = true, 1
 	Self.Probe = Instance.new("Part")
 	Self.Probe.Shape, Self.Probe.Anchored, Self.Probe.CanCollide, Self.Probe.CanQuery, Self.Probe.CanTouch = Enum.PartType.Cylinder, true, false, false, false
+	Self:Clear()
+	local function OnPart(Part)
+		if Self.Ignore and not Self.Dirty and Part:IsA("BasePart") and Part.CanCollide then
+			for _, Item in Self.Ignore do
+				if Part:IsDescendantOf(Item) then
+					return
+				end
+			end
+			Self.Dirty = true
+		end
+	end
+	Self.Connections = { Workspace.DescendantAdded:Connect(OnPart), Workspace.DescendantRemoving:Connect(OnPart) }
 	return Self
+end
+
+function Pathfinding:Clear()
+	self.Lows, self.Highs, self.Lands, self.Stands, self.Grades, self.Open, self.Pockets, self.Dirty = {}, {}, {}, {}, {}, {}, {}, false
+end
+
+function Pathfinding:Destroy()
+	for _, Connection in self.Connections do
+		Connection:Disconnect()
+	end
 end
 
 function Pathfinding:Update()
@@ -94,6 +116,7 @@ function Pathfinding:Update()
 	for _, Item in Options.Exclude or {} do
 		table.insert(Ignore, Item)
 	end
+	self.Ignore = Ignore
 	self.Params.FilterDescendantsInstances, self.Overlap.FilterDescendantsInstances = Ignore, Ignore
 	self.Params.CollisionGroup, self.Overlap.CollisionGroup = Root.CollisionGroup, Root.CollisionGroup
 	local Floor = Workspace:Raycast(Root.Position, Vector3.yAxis * -50, self.Params)
@@ -110,14 +133,17 @@ function Pathfinding:Update()
 	self.Jump = if Humanoid.UseJumpPower then Humanoid.JumpPower else math.sqrt(2 * self.Gravity * Humanoid.JumpHeight)
 	self.Apex = self.Jump ^ 2 / (2 * self.Gravity)
 	self.JumpHeight = Options.JumpHeight or self.Apex
-	self.Height = Options.Height or Top - Floor.Position.Y
+	local Height = Options.Height or Top - Floor.Position.Y
+	if self.Dirty or not self.Height or Humanoid.FloorMaterial ~= Enum.Material.Air and math.abs(Height - self.Height) > 0.1 then
+		self.Height = Height
+		self:Clear()
+	end
 	self.Radius = Options.Radius or Vector2.new(Root.Size.X, Root.Size.Z).Magnitude / 2
 	self.Wide = self.Radius + (Options.Margin or 0.25)
 	self.Step = Options.Step or 2
 	self.MaxDrop = Options.MaxDrop or 16
 	self.Cell = Options.Cell or 1
 	self.Slope = math.cos(math.rad(Humanoid.MaxSlopeAngle))
-	self.Lows, self.Highs, self.Lands, self.Stands, self.Grades = {}, {}, {}, {}, {}
 	return Floor.Position
 end
 
@@ -354,49 +380,53 @@ end
 
 function Pathfinding:GetPocket(Spot, Limit)
 	local Cell = self.Cell
-	local Seen, Queue, Index = {}, { { X = Spot.X, Y = Spot.Y, Z = Spot.Z, Ix = math.round(Spot.X / Cell), Iz = math.round(Spot.Z / Cell) } }, 0
+	local Ix, Iz = math.round(Spot.X / Cell), math.round(Spot.Z / Cell)
+	local Start = GetKey(Ix, Iz, Spot.Y)
+	local Seen, Queue, Index, Open = {}, { { X = Spot.X, Y = Spot.Y, Z = Spot.Z, Ix = Ix, Iz = Iz } }, 0, self.Open[Start]
 	local function Visit(_, Ix, Iz, Y)
 		local Key = GetKey(Ix, Iz, Y)
 		if not Seen[Key] then
 			Seen[Key] = true
+			Open = Open or self.Open[Key]
 			table.insert(Queue, { X = Ix * Cell, Y = Y, Z = Iz * Cell, Ix = Ix, Iz = Iz })
 		end
 	end
-	while Index < #Queue do
+	while not Open and Index < #Queue do
 		self:Pause()
 		Index += 1
-		if Index > Limit then
-			return
-		end
+		Open = Index > Limit
 		self:Expand(Queue[Index], Visit)
 	end
-	return Seen
+	if Open then
+		self.Open[Start] = true
+		return false
+	end
+	for Key in Seen do
+		self.Pockets[Key] = true
+	end
+	return true
 end
 
 function Pathfinding:FindSpot(Goal)
-	local Cell, Reach, Spots, Pocket = self.Cell, self.Options.Reach or 16, {}, {}
+	local Cell, Reach, Cells = self.Cell, self.Options.Reach or 16, {}
 	for Ix = math.round((Goal.X - Reach) / Cell), math.round((Goal.X + Reach) / Cell) do
 		for Iz = math.round((Goal.Z - Reach) / Cell), math.round((Goal.Z + Reach) / Cell) do
-			self:Pause()
-			local Y = self:GetCellFloor(self.Lows, Ix, Iz, Goal.Y + self.Step + 0.05, Goal.Y - self.MaxDrop)
-			local Spot = Y and Vector3.new(Ix * Cell, Y, Iz * Cell)
-			if Spot and (Spot - Goal).Magnitude <= Reach and self:CanStand(Ix, Iz, Y) then
-				table.insert(Spots, Spot)
+			local Distance = Vector2.new(Ix * Cell - Goal.X, Iz * Cell - Goal.Z).Magnitude
+			if Distance <= Reach then
+				table.insert(Cells, { Ix, Iz, Distance })
 			end
 		end
 	end
-	table.sort(Spots, function(A, B)
-		return (A - Goal).Magnitude < (B - Goal).Magnitude
+	table.sort(Cells, function(A, B)
+		return A[3] < B[3]
 	end)
-	for _, Spot in Spots do
-		if not Pocket[GetKey(math.round(Spot.X / Cell), math.round(Spot.Z / Cell), Spot.Y)] then
-			local Region = self:GetPocket(Spot, self.Options.Pocket or 2000)
-			if not Region then
-				return Spot
-			end
-			for Key in Region do
-				Pocket[Key] = true
-			end
+	for _, Item in Cells do
+		self:Pause()
+		local Ix, Iz = Item[1], Item[2]
+		local Y = self:GetCellFloor(self.Lows, Ix, Iz, Goal.Y + self.Step + 0.05, Goal.Y - self.MaxDrop)
+		local Spot = Y and Vector3.new(Ix * Cell, Y, Iz * Cell)
+		if Spot and (Spot - Goal).Magnitude <= Reach and self:CanStand(Ix, Iz, Y) and not self.Pockets[GetKey(Ix, Iz, Y)] and not self:GetPocket(Spot, self.Options.Pocket or 2000) then
+			return Spot
 		end
 	end
 end
@@ -456,7 +486,10 @@ function Pathfinding:Find(Goal)
 			end
 			Count += 1
 			if Count > (Options.MaxNodes or 12000) then
-				return if Best ~= First then Finish(Best, true) else nil, "Searched " .. Count .. " nodes"
+				if Best ~= First then
+					return Finish(Best, true)
+				end
+				return nil, "Searched " .. Count .. " nodes"
 			end
 			self:Expand(Node, Visit)
 			self:Pause()
