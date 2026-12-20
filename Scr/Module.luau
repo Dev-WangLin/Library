@@ -133,7 +133,8 @@ function Pathfinding:Update()
 	self.Jump = if Humanoid.UseJumpPower then Humanoid.JumpPower else math.sqrt(2 * self.Gravity * Humanoid.JumpHeight)
 	self.Apex = self.Jump ^ 2 / (2 * self.Gravity)
 	self.JumpHeight = Options.JumpHeight or self.Apex
-	local Height = Options.Height or Top - Floor.Position.Y
+	local Leg = if Humanoid.RigType == Enum.HumanoidRigType.R15 then Humanoid.HipHeight else Character["Left Leg"].Size.Y
+	local Height = Options.Height or Top - Root.Position.Y + Root.Size.Y / 2 + Leg
 	if self.Dirty or not self.Height or Humanoid.FloorMaterial ~= Enum.Material.Air and math.abs(Height - self.Height) > 0.1 then
 		self.Height = Height
 		self:Clear()
@@ -190,7 +191,7 @@ function Pathfinding:CanStand(Ix, Iz, Y)
 	local Key = GetKey(Ix, Iz, Y)
 	if self.Stands[Key] == nil then
 		local X, Z, Bottom, Top, Grade = Ix * self.Cell, Iz * self.Cell, Y + self.Step, Y + self.Height, self.Grades[Key] or 0
-		self.Stands[Key] = if not self:HasFooting(X, Z, Y) then false elseif self:IsClear(X, Z, Bottom + self.Wide * Grade, Top, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom + self.Radius * Grade, Top, self.Radius) then self.Options.Tight or 3 else false
+		self.Stands[Key] = if not self:HasFooting(X, Z, Y) then false elseif self:IsClear(X, Z, Bottom + self.Wide * Grade, Top + self.Wide * Grade, self.Wide) then 1 elseif self:IsClear(X, Z, Bottom + self.Radius * Grade, Top + self.Radius * Grade, self.Radius) then self.Options.Tight or 3 else false
 	end
 	return self.Stands[Key]
 end
@@ -274,7 +275,7 @@ function Pathfinding:CanWalk(From, To, Radius, Hug)
 		self:Pause()
 		local X, Z = From.X + Run.X * Index / Count, From.Z + Run.Z * Index / Count
 		local Floor, Grade = self:GetFloor(X, Z, Y + self.Step + 0.05, Y - self.Step)
-		if not Floor or Hug and math.abs(Floor - From.Y - (To.Y - From.Y) * Index / Count) > self.Step or not self:IsClear(X, Z, Floor + self.Step + Radius * Grade, Floor + self.Height, Radius) then
+		if not Floor or Hug and math.abs(Floor - From.Y - (To.Y - From.Y) * Index / Count) > self.Step or not self:IsClear(X, Z, Floor + self.Step + Radius * Grade, Floor + self.Height + Radius * Grade, Radius) then
 			return false
 		end
 		Y = Floor
