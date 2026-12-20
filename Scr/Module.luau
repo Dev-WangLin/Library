@@ -119,7 +119,7 @@ function Pathfinding:Update()
 	self.Ignore = Ignore
 	self.Params.FilterDescendantsInstances, self.Overlap.FilterDescendantsInstances = Ignore, Ignore
 	self.Params.CollisionGroup, self.Overlap.CollisionGroup = Root.CollisionGroup, Root.CollisionGroup
-	local Floor = Workspace:Raycast(Root.Position, Vector3.yAxis * -50, self.Params)
+	local Floor = Workspace:Blockcast(Root.CFrame, Vector3.new(Root.Size.X, 0.1, Root.Size.Z), Vector3.yAxis * -50, self.Params)
 	if not Floor then
 		return
 	end
@@ -144,7 +144,7 @@ function Pathfinding:Update()
 	self.MaxDrop = Options.MaxDrop or 16
 	self.Cell = Options.Cell or 1
 	self.Slope = math.cos(math.rad(Humanoid.MaxSlopeAngle))
-	return Floor.Position
+	return Vector3.new(Root.Position.X, Floor.Position.Y, Root.Position.Z)
 end
 
 function Pathfinding:GetFloor(X, Z, Top, Bottom)
@@ -206,14 +206,14 @@ function Pathfinding:GetAirTime(Rise)
 	return (self.Jump + math.sqrt(math.max(self.Jump ^ 2 - 2 * self.Gravity * Rise, 0))) / self.Gravity
 end
 
-function Pathfinding:CanLeap(From, X, Z, Time)
+function Pathfinding:CanLeap(From, X, Z, Time, Up)
 	local Run = Vector3.new(X - From.X, 0, Z - From.Z)
 	local Count = math.max(math.ceil(Run.Magnitude / (self.Cell * 0.5)), 4)
 	for Index = 1, Count - 1 do
 		local Air = Time * Index / Count
-		local Y = From.Y + self.Jump * Air - self.Gravity * Air * Air / 2
+		local Y = From.Y + Up * Air - self.Gravity * Air * Air / 2
 		local Point = Run * (Index / Count)
-		if not self:IsClear(From.X + Point.X, From.Z + Point.Z, Y + 0.1, Y + self.Height, self.Wide) then
+		if not self:IsClear(From.X + Point.X, From.Z + Point.Z, Y + self.Step, Y + self.Height, self.Wide) then
 			return false
 		end
 	end
@@ -228,8 +228,11 @@ function Pathfinding:AddLeap(Node, Dx, Dz, Visit)
 		local Land = self:GetCellFloor(self.Lands, Ix, Iz, Node.Y + self.Apex, Node.Y - self.MaxDrop)
 		if Land and self:CanStand(Ix, Iz, Land) then
 			local Time = self:GetAirTime(Land - Node.Y)
+			local Fall = if Land < Node.Y then math.sqrt(2 * (Node.Y - Land) / self.Gravity) else 0
 			local Run = Vector2.new(Ix * Cell - Node.X, Iz * Cell - Node.Z).Magnitude
-			if Run <= self.Speed * Time and self:CanLeap(Node, Ix * Cell, Iz * Cell, Time) then
+			if Run <= self.Speed * Fall and self:CanLeap(Node, Ix * Cell, Iz * Cell, Fall, 0) then
+				Visit(Node, Ix, Iz, Land, "Drop", Run / self.Speed + Fall)
+			elseif Run <= self.Speed * Time and self:CanLeap(Node, Ix * Cell, Iz * Cell, Time, self.Jump) then
 				Visit(Node, Ix, Iz, Land, "Jump", Time)
 			end
 			return
@@ -436,18 +439,19 @@ function Pathfinding:Find(Goal)
 	if not Start then
 		return nil, "Not on floor"
 	end
-	if Workspace.StreamingEnabled then
-		local Ok, Err = pcall(Players.LocalPlayer.RequestStreamAroundAsync, Players.LocalPlayer, Goal)
-		if not Ok then
-			return nil, "Stream failed: " .. tostring(Err)
-		end
+	if Workspace.StreamingEnabled and not self.Streaming then
+		self.Streaming = true
+		task.spawn(function()
+			local Ok, Err = pcall(Players.LocalPlayer.RequestStreamAroundAsync, Players.LocalPlayer, Goal)
+			self.Streaming = false
+			if not Ok then
+				warn("Stream failed", Err)
+			end
+		end)
 	end
 	local GoalFloor = Workspace:Raycast(Goal, Vector3.yAxis * -50, self.Params)
-	if not GoalFloor then
-		return nil, "No floor at goal"
-	end
 	self.Clock, self.Thread = os.clock(), coroutine.running()
-	local Spot = self:FindSpot(GoalFloor.Position)
+	local Spot = if GoalFloor then self:FindSpot(GoalFloor.Position) else Goal
 	if not Spot then
 		return nil, "Nowhere to stand near goal"
 	end
