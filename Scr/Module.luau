@@ -434,8 +434,9 @@ function Pathfinding:FindSpot(Goal)
 	end
 end
 
-function Pathfinding:Find(Goal)
-	local Start = self:Update()
+function Pathfinding:Find(Goal, From)
+	local Feet = self:Update()
+	local Start = From or Feet
 	if not Start then
 		return nil, "Not on floor"
 	end
