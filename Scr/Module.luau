@@ -107,7 +107,7 @@ function Pathfinding:Step(Goal)
 		self.Result = nil
 		if (Result.Goal - Goal).Magnitude <= Retarget then
 			self.Waypoints, self.Goal, self.Reason = Result.Waypoints, Result.Goal, Result.Reason
-			self.Index = if Result.Waypoints then self:FindIndex(Result.Waypoints) else 1
+			self.Index = if Result.Waypoints then math.max(self:FindIndex(Result.Waypoints), 2) else 1
 		end
 	end
 	local Feet = self:GetFeet()
