@@ -5,6 +5,7 @@ local PathfindingService = cloneref(game:GetService("PathfindingService"))
 local LocalPlayer = Players.LocalPlayer
 local Flat, Up, Zero = Vector3.new(1, 0, 1), Vector3.yAxis, Vector3.zero
 local Retarget, Arrive, Stray, Rise, FloorLift, FloorDrop = 6, 1.2, 6, 3, 3, 12
+local StreamStep, StreamHeight = 16, 200
 local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
 Pathfinding.__index = Pathfinding
@@ -64,20 +65,19 @@ function Pathfinding:Request(Feet, Goal)
 		self.Reason, self.Pending = Reason, nil
 	end
 	task.spawn(function()
-		local Floor = self:GetFloor(Goal)
-		if not Floor and Workspace.StreamingEnabled then
+		if Workspace.StreamingEnabled then
 			self.Loading = true
-			local Ok, Err = pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Goal, 5)
+			local Err = self:Stream(Feet, Goal, Route)
 			if self.Pending ~= Route then
 				return
 			end
 			self.Loading = nil
-			if not Ok then
-				Fail(tostring(Err))
+			if Err then
+				Fail(Err)
 				return
 			end
-			Floor = self:GetFloor(Goal)
 		end
+		local Floor = self:GetFloor(Goal)
 		if not Floor then
 			Fail("NoFloor")
 			return
@@ -108,6 +108,20 @@ function Pathfinding:Request(Feet, Goal)
 			end
 		end)
 	end)
+end
+
+function Pathfinding:Stream(From, Goal, Route)
+	local Offset = (Goal - From) * Flat
+	local Distance = Offset.Magnitude
+	for Step = 0, Distance + StreamStep, StreamStep do
+		local Point = if Distance > 0 then From + Offset.Unit * math.min(Step, Distance) else Goal
+		if not self.World:Raycast(Point + Up * StreamHeight, -Up * StreamHeight * 2, self.Params) then
+			local Ok, Err = pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Point, 5)
+			if self.Pending ~= Route or not Ok then
+				return if Ok then nil else tostring(Err)
+			end
+		end
+	end
 end
 
 function Pathfinding:HasReached(Index)
