@@ -4,7 +4,7 @@ local PathfindingService = cloneref(game:GetService("PathfindingService"))
 
 local LocalPlayer = Players.LocalPlayer
 local Flat = Vector3.new(1, 0, 1)
-local Reach, Rise, Stray, Retarget, Climb, Slow = 1.2, 3, 4, 6, 1, 0.5
+local Reach, Rise, Stray, Retarget, Climb, Slow, Ahead = 1.2, 3, 4, 6, 1, 0.5, 2
 
 local Pathfinding = {}
 Pathfinding.__index = Pathfinding
@@ -18,7 +18,7 @@ function Pathfinding.new(Character, Options)
 	Self.Params = RaycastParams.new()
 	Self.Params.FilterDescendantsInstances = { Character }
 	Self.Route = PathfindingService:CreatePath({
-		AgentRadius = Options.Radius or 2,
+		AgentRadius = Options.Radius or 2.5,
 		AgentHeight = Options.Height or 5,
 		AgentCanJump = true,
 		WaypointSpacing = Self.Spacing,
@@ -141,12 +141,16 @@ function Pathfinding:Step(Goal)
 	end
 	local Point = Waypoints[Index]
 	local Toward = (Point.Position - Feet) * Flat
+	local From = Waypoints[math.max(Index - 1, 1)].Position
+	local Line = (Point.Position - From) * Flat
+	local Along = math.clamp(((Feet - From) * Flat):Dot(Line) / math.max(Line:Dot(Line), 0.001), 0, 1)
+	local Aim = (From + (Point.Position - From) * math.min(Along + Ahead / math.max(Line.Magnitude, 0.001), 1) - Feet) * Flat
 	local Jump = Grounded
 		and (
 			Point.Action == Enum.PathWaypointAction.Jump and Toward.Magnitude <= self.Spacing + Reach
 			or Point.Position.Y - Feet.Y > Climb and (self.Root.AssemblyLinearVelocity * Flat).Magnitude < self.Humanoid.WalkSpeed * Slow
 		)
-	return "Moving", if Toward.Magnitude > 0.01 then Toward.Unit else Vector3.zero, Jump
+	return "Moving", if Aim.Magnitude > 0.01 then Aim.Unit else Vector3.zero, Jump
 end
 
 return Pathfinding
