@@ -132,14 +132,19 @@ function Pathfinding:Stream(From, Goal, Route)
 	end
 end
 
-function Pathfinding:HasReached(Index)
+function Pathfinding:HasReached(Index, Grounded)
 	local Points = self.Waypoints
 	local Normal = (Points[math.max(Index - 1, 1)].Position - Points[Index].Position) * Flat
 	if Normal.Magnitude < 0.001 then
 		return true
 	end
 	Normal = Normal.Unit
-	return Normal:Dot(self.Root.Position - Points[Index].Position) < math.max(1, -Normal:Dot(self.Root.AssemblyLinearVelocity) / 16)
+	return Normal:Dot(self.Root.Position - Points[Index].Position) < (if Grounded then math.max(1, -Normal:Dot(self.Root.AssemblyLinearVelocity) / 16) else 0)
+end
+
+function Pathfinding:MustLand(Index)
+	local Point, Next = self.Waypoints[Index], self.Waypoints[Index + 1]
+	return not Next or Point.Action == JumpAction and Next.Action == JumpAction
 end
 
 function Pathfinding:IsOff(Feet)
@@ -235,7 +240,7 @@ function Pathfinding:Step(Goal, Direct)
 	end
 	local Points = self.Waypoints
 	if Points then
-		while Grounded and self.Index <= #Points and self:HasReached(self.Index) do
+		while self.Index <= #Points and self:HasReached(self.Index, Grounded) and (Grounded or not self:MustLand(self.Index)) do
 			self.Index += 1
 		end
 		if Grounded and self.Index <= #Points and self:IsOff(Feet) then
@@ -257,6 +262,9 @@ function Pathfinding:Step(Goal, Direct)
 	end
 	if not Points or self.Index > #Points then
 		return if self.Loading then "Loading" elseif Points and not self.Pending then "End" else "Searching", Zero, false
+	end
+	if not Grounded and self:HasReached(self.Index, Grounded) then
+		return "Moving", Zero, false
 	end
 	local Point = Points[self.Index]
 	local Toward = (Point.Position - Feet) * Flat
