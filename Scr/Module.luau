@@ -6,6 +6,7 @@ local LocalPlayer = Players.LocalPlayer
 local Flat, Up, Zero = Vector3.new(1, 0, 1), Vector3.yAxis, Vector3.zero
 local Retarget, Arrive, Stray, Rise, FloorLift, FloorDrop = 6, 1.2, 6, 3, 3, 12
 local StreamStep, StreamHeight = 16, 200
+local WallBox, WallSize, WallLook = Vector3.new(1.6, 2, 0.8), Vector3.new(4, 12, 4), 2
 local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
 Pathfinding.__index = Pathfinding
@@ -16,6 +17,9 @@ function Pathfinding.new(Character, Options)
 	Self.Root = Self.Humanoid.RootPart
 	Self.World = Character:FindFirstAncestorWhichIsA("WorldRoot")
 	Self.Leg = if Self.Humanoid.RigType == Enum.HumanoidRigType.R6 then Character["Left Leg"].Size.Y else 0
+	Self.Walls = {}
+	local Costs = table.clone(Options.Costs or {})
+	Costs.Wall = math.huge
 	Self.Params = RaycastParams.new()
 	Self.Params.FilterDescendantsInstances = { Character, Options.Ignore }
 	Self.Params.RespectCanCollide = true
@@ -24,7 +28,7 @@ function Pathfinding.new(Character, Options)
 		AgentHeight = Options.Height or 5,
 		AgentCanJump = true,
 		WaypointSpacing = Options.Spacing or 4,
-		Costs = Options.Costs,
+		Costs = Costs,
 	}
 	return Self
 end
@@ -38,6 +42,10 @@ function Pathfinding:Clear()
 			Route:Destroy()
 		end
 	end
+	for _, Wall in self.Walls do
+		Wall:Destroy()
+	end
+	table.clear(self.Walls)
 	self.Connection, self.Route, self.Pending, self.Goal, self.Waypoints, self.Reason, self.Loading, self.Stale = nil, nil, nil, nil, nil, nil, nil, nil
 	self.Index = 1
 end
@@ -142,6 +150,42 @@ function Pathfinding:IsOff(Feet)
 	return (Offset * Flat).Magnitude > Stray or math.abs(Offset.Y) > Rise
 end
 
+function Pathfinding:FindWall(Feet)
+	local From = Feet
+	for Index = self.Index, math.min(self.Index + WallLook, #self.Waypoints) do
+		local Point = self.Waypoints[Index]
+		if Point.Action == JumpAction then
+			return
+		end
+		local Line = Point.Position - From
+		if (Line * Flat).Magnitude > 0.05 then
+			local Direction, Start = (Line * Flat).Unit, From + Up * 3
+			local Hit = self.World:Blockcast(CFrame.lookAt(Start, Start + Direction), WallBox, Line, self.Params)
+			if Hit and Hit.Normal:Dot(Direction) < -0.5 and math.abs(Hit.Normal.Y) < 0.5 then
+				return Hit.Position, Direction
+			end
+		end
+		From = Point.Position
+	end
+end
+
+function Pathfinding:AddWall(Position, Direction)
+	for _, Wall in self.Walls do
+		local Offset = Wall.CFrame:PointToObjectSpace(Position)
+		if math.max(math.abs(Offset.X), math.abs(Offset.Z)) <= WallSize.X / 2 + 0.1 and math.abs(Offset.Y) <= WallSize.Y / 2 then
+			return
+		end
+	end
+	local Center = Position + Direction * WallSize.Z / 2
+	local Wall = Instance.new("Part")
+	Wall.Anchored, Wall.CanCollide, Wall.CanTouch, Wall.Transparency = true, false, false, 1
+	Wall.Size, Wall.CFrame = WallSize, CFrame.lookAt(Center, Center + Direction)
+	local Modifier = Instance.new("PathfindingModifier")
+	Modifier.Label, Modifier.Parent = "Wall", Wall
+	Wall.Parent = self.World
+	table.insert(self.Walls, Wall)
+end
+
 function Pathfinding:CanDash(Direction, Distance)
 	if not self.Waypoints or self.Reason or self.Stale or Distance <= 0 or Direction.Magnitude < 0.01 or self.Humanoid.FloorMaterial == Enum.Material.Air then
 		return false
@@ -196,6 +240,13 @@ function Pathfinding:Step(Goal, Direct)
 		end
 		if Grounded and self.Index <= #Points and self:IsOff(Feet) then
 			self.Stale = true
+		end
+		if Grounded and not self.Pending then
+			local Position, Direction = self:FindWall(Feet)
+			if Position then
+				self:AddWall(Position, Direction)
+				self.Stale = true
+			end
 		end
 	end
 	if self.Goal and not self.Pending and (Goal - self.Goal).Magnitude > (if Points and self.Index > #Points then Arrive else Retarget) then
