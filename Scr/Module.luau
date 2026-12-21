@@ -72,7 +72,10 @@ function Pathfinding:CheckBody(Feet, Direction, Distance)
 end
 
 function Pathfinding:CanDash(Direction, Distance)
-	if self.Exit or self.Short or not self.Waypoints or self.Dirty or Direction.Magnitude < 0.01 then
+	if not self.Waypoints or self.Reason or self.Dirty or self.Exit or self.Short or self.Takeoff then
+		return false
+	end
+	if Distance <= 0 or Direction.Magnitude < 0.01 or self.Humanoid.FloorMaterial == Enum.Material.Air then
 		return false
 	end
 	local Feet = self:GetFeet()
@@ -80,7 +83,7 @@ function Pathfinding:CanDash(Direction, Distance)
 		local Point = self.Waypoints[Index]
 		local Offset = Point.Position - Feet
 		local Along = (Offset * Flat):Dot(Direction)
-		if Point.Action == JumpAction or math.abs(Offset.Y) > 1 or (Offset * Flat - Direction * Along).Magnitude > 1.5 then
+		if Along <= 0 or Point.Action == JumpAction or math.abs(Offset.Y) > 1 or (Offset * Flat - Direction * Along).Magnitude > 1.5 then
 			return false
 		end
 		if Along >= Distance then
