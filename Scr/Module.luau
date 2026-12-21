@@ -3,62 +3,280 @@ local Workspace = cloneref(game:GetService("Workspace"))
 local PathfindingService = cloneref(game:GetService("PathfindingService"))
 
 local LocalPlayer = Players.LocalPlayer
-local Flat = Vector3.new(1, 0, 1)
-local Reach, Rise, Stray, Retarget, Climb, Slow, Ahead = 1.2, 3, 4, 6, 1, 0.5, 2
-
+local Flat, Up = Vector3.new(1, 0, 1), Vector3.yAxis
+local Reach, Rise, Stray, Retarget = 1.2, 3, 4, 6
+local Steep = math.cos(math.rad(75)) + 0.001
+local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
 Pathfinding.__index = Pathfinding
 
 function Pathfinding.new(Character, Options)
 	Options = Options or {}
-	local Self = setmetatable({ Character = Character, Humanoid = Character:FindFirstChildOfClass("Humanoid"), Index = 1 }, Pathfinding)
+	local Self = setmetatable({ Character = Character, Humanoid = Character:FindFirstChildOfClass("Humanoid") }, Pathfinding)
 	Self.Root = Self.Humanoid.RootPart
-	Self.Leg = if Self.Humanoid.RigType == Enum.HumanoidRigType.R6 then Character["Left Leg"].Size.Y else nil
+	Self.World = Character:FindFirstAncestorWhichIsA("WorldRoot")
+	Self.Leg = if Self.Humanoid.RigType == Enum.HumanoidRigType.R6 then Character["Left Leg"].Size.Y else 0
+	Self.Width = math.max(Self.Root.Size.X, Self.Root.Size.Z)
+	Self.Height = Options.Height or 5
 	Self.Spacing = Options.Spacing or 4
+	Self.Body = Vector3.new(Self.Width, Self.Height - 0.2, 0.1)
+	Self.Head = Vector3.new(Self.Width, 0.1, Self.Width)
 	Self.Params = RaycastParams.new()
-	Self.Params.FilterDescendantsInstances = { Character }
-	Self.Route = PathfindingService:CreatePath({
-		AgentRadius = Options.Radius or 2.5,
-		AgentHeight = Options.Height or 5,
+	Self.Params.FilterDescendantsInstances = { Character, Options.Ignore }
+	Self.Params.RespectCanCollide = true
+	Self.Agent = {
+		AgentRadius = Options.Radius or math.ceil((Self.Root.Size * Flat).Magnitude / 2),
+		AgentHeight = Self.Height,
 		AgentCanJump = true,
 		WaypointSpacing = Self.Spacing,
 		Costs = Options.Costs,
-	})
-	Self.Connection = Self.Route.Blocked:Connect(function(Blocked)
-		if Blocked >= Self.Index then
-			Self.Dirty = true
-		end
-	end)
+	}
 	return Self
 end
 
-function Pathfinding:Destroy()
-	self.Destroyed = true
-	self.Connection:Disconnect()
+function Pathfinding:Clear()
+	if self.Connection then
+		self.Connection:Disconnect()
+		self.Connection = nil
+	end
+	if self.Route then
+		self.Route:Destroy()
+		self.Route = nil
+	end
+	self.Goal, self.Waypoints, self.Reason, self.Loading, self.Dirty = nil, nil, nil, nil, nil
+	self.Corner, self.Exit, self.LastBlock, self.Best, self.Short = nil, nil, nil, nil, nil
+	self.Takeoff, self.Airborne, self.FailedJump, self.Jumped, self.AirHeading = nil, nil, nil, nil, nil
+	self.Partial, self.JumpedFrom = nil, nil
+	self.Index = 1
 end
 
-function Pathfinding:Clear()
-	self.Waypoints, self.Goal, self.Reason, self.Result, self.Dirty, self.Index = nil, nil, nil, nil, nil, 1
+function Pathfinding:Destroy()
+	self:Clear()
+	self.Destroyed = true
 end
 
 function Pathfinding:GetFeet()
 	local Root = self.Root
-	return Root.Position - Vector3.yAxis * (Root.Size.Y / 2 + (self.Leg or self.Humanoid.HipHeight))
+	return Root.Position - Up * (Root.Size.Y / 2 + self.Leg + self.Humanoid.HipHeight)
 end
 
-function Pathfinding:FindIndex(Waypoints)
-	local Feet, Best, Near = self:GetFeet(), 1, math.huge
-	for Index, Point in Waypoints do
-		local Gap = (Point.Position - Feet).Magnitude
-		if Gap < Near then
-			Best, Near = Index, Gap
+function Pathfinding:GetFloor(Position, Range)
+	local Lift = Range or Rise
+	local Hit = self.World:Raycast(Position + Up * Lift, -Up * (2 * Lift + 2 * Rise), self.Params)
+	return Hit and Hit.Position
+end
+
+function Pathfinding:CheckBody(Feet, Direction, Distance)
+	local Center = Feet + Up * (self.Height - self.Body.Y / 2)
+	return self.World:Blockcast(CFrame.lookAt(Center, Center + Direction), self.Body, Direction * Distance, self.Params)
+end
+
+function Pathfinding:CanDash(Direction, Distance)
+	if self.Exit or self.Short or not self.Waypoints or self.Dirty or Direction.Magnitude < 0.01 then
+		return false
+	end
+	local Feet = self:GetFeet()
+	for Index = self.Index, #self.Waypoints do
+		local Point = self.Waypoints[Index]
+		local Offset = Point.Position - Feet
+		local Along = (Offset * Flat):Dot(Direction)
+		if Point.Action == JumpAction or math.abs(Offset.Y) > 1 or (Offset * Flat - Direction * Along).Magnitude > 1.5 then
+			return false
+		end
+		if Along >= Distance then
+			return not self:CheckBody(Feet, Direction, Distance + self.Width / 2)
 		end
 	end
-	local Next = Waypoints[Best + 1]
-	if Next and (Next.Position - Feet).Magnitude < (Next.Position - Waypoints[Best].Position).Magnitude then
-		Best += 1
+	return false
+end
+
+function Pathfinding:FindPassage(Feet, Direction, Distance)
+	local Side = Direction:Cross(Up) * (self.Width + Reach)
+	local Next = self.Waypoints and self.Waypoints[self.Index + 1]
+	if Next and Side:Dot(Next.Position - Feet) < 0 then
+		Side = -Side
 	end
-	return Best
+	local Forward = Direction * (Distance + self.Width + Reach)
+	for Sign = 1, -1, -2 do
+		local Across = Side * Sign
+		local Corner = self:GetFloor(Feet + Across)
+		local Mid = Corner and self:GetFloor(Corner + Forward / 2, Reach)
+		local Exit = Mid and self:GetFloor(Corner + Forward)
+		if Exit and math.abs(Corner.Y - Feet.Y) <= Reach and math.abs(Mid.Y - Corner.Y) <= Reach and math.abs(Exit.Y - Mid.Y) <= Reach
+			and not self:CheckBody(Feet, Across.Unit, Across.Magnitude + self.Width / 2)
+			and not self:CheckBody(Corner, Direction, Forward.Magnitude + self.Width / 2) then
+			return Corner, Exit
+		end
+	end
+	return nil, nil
+end
+
+function Pathfinding:GetJumpHeight()
+	local Humanoid = self.Humanoid
+	if not Humanoid:GetStateEnabled(Enum.HumanoidStateType.Jumping) then
+		return 0
+	end
+	return if Humanoid.UseJumpPower then Humanoid.JumpPower ^ 2 / (2 * Workspace.Gravity) else Humanoid.JumpHeight
+end
+
+function Pathfinding:CanJumpOver(Feet, Direction, Hit, Height)
+	local Head = CFrame.new(Feet + Up * self.Height)
+	if self.World:Blockcast(Head, self.Head, Up * Height, self.Params) then
+		return false
+	end
+	if not Hit then
+		return true
+	end
+	local Distance = Hit.Distance + self.Width
+	local Top = Feet + Up * Height
+	if Hit.Normal.Y > 0.001 and Hit.Normal:Dot(Direction) < 0 then
+		return true
+	end
+	if self:CheckBody(Top, Direction, Distance) then
+		return false
+	end
+	local Flight = 2 * math.sqrt(2 * Height / Workspace.Gravity)
+	local Landing = Top + Direction * math.max(Distance, self.Humanoid.WalkSpeed * Flight)
+	local Floor = self.World:Raycast(Landing, -Up * (Height + Rise), self.Params)
+	return Floor and Floor.Normal.Y > Steep
+end
+
+function Pathfinding:Steer(Feet, Target, Jump, Grounded)
+	local Humanoid = self.Humanoid
+	local Offset = Target - Feet
+	local Toward = Offset * Flat
+	local Distance = Toward.Magnitude
+	local Direction = if Distance > 0.01 then Toward.Unit else Vector3.zero
+	if not Grounded then
+		self.Best = nil
+		return "Moving", Direction, false
+	end
+	if Humanoid.WalkSpeed <= 0 then
+		self.Best = nil
+		return "Waiting", Vector3.zero, false
+	end
+	local Now = os.clock()
+	if not self.Best or Offset.Magnitude < self.Best - math.min(0.2, Humanoid.WalkSpeed * 0.1) then
+		self.Best, self.ProgressAt = Offset.Magnitude, Now
+	end
+	local Stuck = Now - self.ProgressAt > math.max(0.45, self.Width / Humanoid.WalkSpeed)
+	local Ahead = math.min(Distance + self.Width / 2, self.Width / 2 + Humanoid.WalkSpeed * 0.12)
+	local Hit = Distance > 0.01 and self:CheckBody(Feet, Direction, Ahead)
+	local Slope = Hit and Hit.Normal.Y > 0.001 and Hit.Normal:Dot(Direction) < 0
+	local Blocked = Hit and (not Slope or Hit.Normal.Y <= Steep or Stuck)
+	local NeedsJump = Jump and not self.Jumped or Stuck and Offset.Y > 0.5
+	if not self.FailedJump and (NeedsJump or Blocked) then
+		local Height = self:GetJumpHeight()
+		if Height <= 0 and (NeedsJump or Slope) then
+			self.Best = nil
+			return "Waiting", Vector3.zero, false
+		end
+		if Height > 0 and not (Stuck and self.Takeoff) and self:CanJumpOver(Feet, Direction, Hit, Height) then
+			self.Takeoff, self.JumpedFrom = Feet, self.Index
+			return "Moving", Direction, true
+		end
+	end
+	if Blocked or Stuck or NeedsJump then
+		if not self.Exit and Distance > 0.01 and (not self.LastBlock or (Feet - self.LastBlock).Magnitude > self.Spacing) then
+			self.Corner, self.Exit = self:FindPassage(Feet, Direction, if Hit then Hit.Distance else 0)
+			if self.Corner then
+				self.LastBlock, self.Best, self.Takeoff = Feet, nil, nil
+				return "Moving", ((self.Corner - Feet) * Flat).Unit, false
+			end
+		end
+		self.Reason = "Blocked"
+		return "NoPath", Vector3.zero, false
+	end
+	return "Moving", Direction, false
+end
+
+function Pathfinding:Request(Feet, Goal)
+	local Route = PathfindingService:CreatePath(self.Agent)
+	self.Route, self.Goal, self.Index = Route, Goal, 1
+	local Offset = Goal - Feet
+	local Limit = if Workspace.StreamingEnabled then math.min(Workspace.StreamingTargetRadius / 2, 2000) else 2000
+	self.Partial = Offset.Magnitude > Limit
+	local Destination = if self.Partial then Feet + Offset.Unit * Limit else Goal
+	task.spawn(function()
+		local Range = if self.Partial then self.Height + math.abs(Destination.Y - Feet.Y) else Rise
+		local Floor = self:GetFloor(Destination, Range)
+		if not Floor and Workspace.StreamingEnabled then
+			self.Loading = true
+			local Ok, Err = pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Destination, 5)
+			if self.Route ~= Route then
+				return
+			end
+			self.Loading = false
+			if not Ok then
+				self.Reason = tostring(Err)
+				return
+			end
+			Floor = self:GetFloor(Destination, Range)
+		end
+		if not Floor then
+			self.Reason = "NoFloor"
+			return
+		end
+		local Ok, Err = pcall(Route.ComputeAsync, Route, Feet, Floor)
+		if self.Route ~= Route then
+			return
+		end
+		if not Ok then
+			self.Reason = tostring(Err)
+		elseif Route.Status == Enum.PathStatus.Success then
+			local Points = Route:GetWaypoints()
+			if #Points == 0 then
+				self.Reason = "EmptyPath"
+				return
+			end
+			local Gap = Floor - Points[#Points].Position
+			if (Gap * Flat).Magnitude > self.Spacing or math.abs(Gap.Y) > Rise then
+				self.Reason = "UnreachableEnd"
+				return
+			end
+			if (Gap * Flat).Magnitude > Reach then
+				table.insert(Points, { Position = Floor })
+			end
+			self.Waypoints, self.Index = Points, math.min(2, #Points)
+			self.Connection = Route.Blocked:Connect(function(Index)
+				if self.Route == Route and Index >= self.Index then
+					self.Dirty = true
+				end
+			end)
+		elseif Route.Status == Enum.PathStatus.NoPath then
+			local Toward = (Floor - Feet) * Flat
+			local Span = self.Spacing * 2
+			if Toward.Magnitude > Span then
+				local Near = self:GetFloor(Feet + Toward.Unit * Span, self:GetJumpHeight())
+				if not Near or (Floor - Near).Magnitude >= (Floor - Feet).Magnitude then
+					self.Reason = "NoPath"
+					return
+				end
+				Floor, self.Partial = Near, true
+			end
+			if Floor.Y - Feet.Y > self:GetJumpHeight() + Reach or Feet.Y - Floor.Y > Rise then
+				self.Reason = "NoPath"
+				return
+			end
+			self.Short = true
+			self.Waypoints, self.Index = { { Position = Floor } }, 1
+		else
+			self.Reason = Route.Status.Name
+		end
+	end)
+end
+
+function Pathfinding:WalkLocal(Feet, Target, Grounded)
+	local Offset = (Target - Feet) * Flat
+	if Grounded and Offset.Magnitude > 0.01 then
+		local Probe = Feet + Offset.Unit * math.min(self.Width, Offset.Magnitude)
+		local Floor = self:GetFloor(Probe, math.max(Rise, self:GetJumpHeight()))
+		if not Floor or Floor.Y < Feet.Y - Rise then
+			self.Reason = "Gap"
+			return "NoPath", Vector3.zero, false
+		end
+	end
+	return self:Steer(Feet, Target, false, Grounded)
 end
 
 function Pathfinding:IsOff(Feet)
@@ -66,91 +284,107 @@ function Pathfinding:IsOff(Feet)
 	local Line = To - From
 	local Close = From + Line * math.clamp((Feet - From):Dot(Line) / math.max(Line:Dot(Line), 0.001), 0, 1)
 	local Offset = Feet - Close
-	return Vector2.new(Offset.X, Offset.Z).Magnitude > Stray or math.abs(Offset.Y) > Rise
+	return (Offset * Flat).Magnitude > Stray or math.abs(Offset.Y) > Rise
 end
 
-function Pathfinding:Load(Goal)
-	if self.Loading then
-		return
-	end
-	self.Loading = true
-	task.spawn(function()
-		local Ok, Err = pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Goal)
-		self.Loading = false
-		if not Ok then
-			warn("Stream failed", Err)
-		end
-	end)
-end
-
-function Pathfinding:Request(Goal)
-	self.Computing, self.Dirty = true, false
-	local Start = self:GetFeet()
-	task.spawn(function()
-		local Ok, Err = pcall(self.Route.ComputeAsync, self.Route, Start, Goal)
-		self.Computing = false
-		if self.Destroyed then
-			return
-		elseif not Ok then
-			self.Result = { Goal = Goal, Reason = tostring(Err) }
-		elseif self.Route.Status == Enum.PathStatus.Success then
-			self.Result = { Goal = Goal, Waypoints = self.Route:GetWaypoints() }
-		else
-			self.Result = { Goal = Goal, Reason = self.Route.Status.Name }
-		end
-	end)
-end
-
-function Pathfinding:Step(Goal)
-	local Result = self.Result
-	if Result then
-		self.Result = nil
-		if (Result.Goal - Goal).Magnitude <= Retarget then
-			self.Waypoints, self.Goal, self.Reason = Result.Waypoints, Result.Goal, Result.Reason
-			self.Index = if Result.Waypoints then math.max(self:FindIndex(Result.Waypoints), 2) else 1
-		end
+function Pathfinding:Step(Goal, Direct)
+	if self.Destroyed or self.Humanoid.Health <= 0 then
+		return "Stopped", Vector3.zero, false
 	end
 	local Feet = self:GetFeet()
 	local Grounded = self.Humanoid.FloorMaterial ~= Enum.Material.Air
-	local Waypoints = self.Waypoints
-	local Need = not self.Goal or (self.Goal - Goal).Magnitude > Retarget or self.Dirty or (Waypoints ~= nil and Grounded and self.Index <= #Waypoints and self:IsOff(Feet))
-	if Need and Grounded and not self.Computing then
-		if Workspace:Raycast(Goal + Vector3.yAxis * 3, Vector3.yAxis * -12, self.Params) then
-			self:Request(Goal)
-		else
-			self:Load(Goal)
-			local Toward = (Goal - Feet) * Flat
-			return "Loading", if Toward.Magnitude > 0.01 then Toward.Unit else Vector3.zero, false
+	local Group = self.Root.CollisionGroup
+	if self.Params.CollisionGroup ~= Group then
+		self.Params.CollisionGroup = Group
+	end
+	if Grounded and self.Goal and (Goal - self.Goal).Magnitude > (if self.Reason or self.Short then Reach else Retarget) then
+		self:Clear()
+	end
+	if self.Takeoff and not Grounded then
+		self.Airborne = true
+	elseif self.Airborne then
+		self.FailedJump = (Feet - self.Takeoff).Magnitude < Reach
+		self.Jumped = self.Index == self.JumpedFrom
+		self.Takeoff, self.Airborne = nil, nil
+	end
+	if self.Reason then
+		return "NoPath", Vector3.zero, false
+	end
+	if self.Exit then
+		local Ahead = (self.Exit - Feet) * Flat
+		if Ahead.Magnitude > Reach / 2 then
+			if self.Corner and ((self.Corner - Feet) * Flat).Magnitude <= Reach / 2 and not self:CheckBody(Feet, Ahead.Unit, Ahead.Magnitude) then
+				self.Corner, self.Best = nil, nil
+			end
+			return self:Steer(Feet, self.Corner or self.Exit, false, Grounded)
+		end
+		self.Exit, self.Best, self.Dirty = nil, nil, not Direct
+	end
+	if Direct then
+		self.Goal = self.Goal or Goal
+		local Offset = (Goal - Feet) * Flat
+		if Offset.Magnitude <= 1 then
+			self.Best = nil
+			return "End", Vector3.zero, false
+		end
+		return self:WalkLocal(Feet, Feet + Offset, Grounded)
+	end
+	local Points = self.Waypoints
+	if Points and not self.Dirty then
+		while self.Index <= #Points do
+			local Point = Points[self.Index]
+			local Offset = Point.Position - Feet
+			local Toward = Offset * Flat
+			local Line = (Point.Position - Points[math.max(self.Index - 1, 1)].Position) * Flat
+			local Passed = self.Index < #Points and Line.Magnitude > 0.01 and Toward:Dot(Line) <= 0 and Toward.Magnitude <= Stray and math.abs(Toward:Cross(Line.Unit).Y) <= Reach
+			if Grounded and not Passed and self.Index < #Points and Toward.Magnitude <= Reach and Toward.Magnitude > Reach / 2 and Points[self.Index + 1].Action ~= JumpAction then
+				local Next = (Points[self.Index + 1].Position - Feet) * Flat
+				if Next.Magnitude > Reach and self:CheckBody(Feet, Next.Unit, Next.Magnitude) then
+					break
+				end
+			end
+			local High = if self.Short then Reach else Rise
+			local Above = not Grounded and self.Airborne and Offset.Y < 0
+			if (not Passed and Toward.Magnitude > Reach) or (not Above and math.abs(Offset.Y) > High) or (not Above and Offset.Y > Reach and (Point.Action == JumpAction or self.Index == #Points)) then
+				break
+			end
+			self.Index += 1
+			self.Best, self.FailedJump, self.Jumped = nil, nil, nil
+		end
+		if self.Index > #Points then
+			local Last = Points[#Points].Position - Feet
+			if not Grounded then
+				return "Moving", Vector3.zero, false
+			end
+			if not self.Partial and (Goal - self.Goal).Magnitude <= Reach and (Last * Flat).Magnitude <= Reach and Last.Y <= Reach and Last.Y >= -Rise then
+				return "End", Vector3.zero, false
+			end
+			self.Dirty = true
+		elseif Grounded and not self.Short and self:IsOff(Feet) and Points[self.Index].Action ~= JumpAction then
+			self.Dirty = true
 		end
 	end
-	if not Waypoints then
-		return if self.Reason then "NoPath" else "Searching", Vector3.zero, false
+	if self.Dirty and not Grounded then
+		return "Moving", self.AirHeading or Vector3.zero, false
 	end
-	local Index, Count = self.Index, #Waypoints
-	while Index <= Count do
-		local Offset = Waypoints[Index].Position - Feet
-		if Vector2.new(Offset.X, Offset.Z).Magnitude < Reach and math.abs(Offset.Y) <= Rise then
-			Index += 1
-		else
-			break
-		end
+	if self.Dirty then
+		local LastBlock = self.LastBlock
+		self:Clear()
+		self.LastBlock = LastBlock
 	end
-	self.Index = Index
-	if Index > Count then
-		return "End", Vector3.zero, false
+	if not self.Route and Grounded then
+		self:Request(Feet, Goal)
 	end
-	local Point = Waypoints[Index]
-	local Toward = (Point.Position - Feet) * Flat
-	local From = Waypoints[math.max(Index - 1, 1)].Position
-	local Line = (Point.Position - From) * Flat
-	local Along = math.clamp(((Feet - From) * Flat):Dot(Line) / math.max(Line:Dot(Line), 0.001), 0, 1)
-	local Aim = (From + (Point.Position - From) * math.min(Along + Ahead / math.max(Line.Magnitude, 0.001), 1) - Feet) * Flat
-	local Jump = Grounded
-		and (
-			Point.Action == Enum.PathWaypointAction.Jump and Toward.Magnitude <= self.Spacing + Reach
-			or Point.Position.Y - Feet.Y > Climb and (self.Root.AssemblyLinearVelocity * Flat).Magnitude < self.Humanoid.WalkSpeed * Slow
-		)
-	return "Moving", if Aim.Magnitude > 0.01 then Aim.Unit else Vector3.zero, Jump
+	if not self.Waypoints or self.Index > #self.Waypoints then
+		return if self.Loading then "Loading" else "Searching", Vector3.zero, false
+	end
+	local Point = self.Waypoints[self.Index]
+	if self.Short then
+		return self:WalkLocal(Feet, Point.Position, Grounded)
+	end
+	local State, Heading, Jump = self:Steer(Feet, Point.Position, Point.Action == JumpAction, Grounded)
+	self.AirHeading = Heading
+	return State, Heading, Jump
 end
 
 return Pathfinding
