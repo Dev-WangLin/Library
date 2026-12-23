@@ -5,7 +5,7 @@ local PathfindingService = cloneref(game:GetService("PathfindingService"))
 local LocalPlayer = Players.LocalPlayer
 local Flat, Up, Zero = Vector3.new(1, 0, 1), Vector3.yAxis, Vector3.zero
 local Retarget, Arrive, Stray, Rise, FloorLift, FloorDrop = 6, 1.2, 6, 3, 3, 12
-local StreamStep, StreamHeight = 16, 200
+local StreamStep, StreamHeight, StreamWait = 16, 200, 3
 local WallBox, WallSize, WallLook = Vector3.new(1.6, 2, 0.8), Vector3.new(4, 12, 4), 2
 local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
@@ -75,15 +75,11 @@ function Pathfinding:Request(Feet, Goal)
 	task.spawn(function()
 		if Workspace.StreamingEnabled then
 			self.Loading = true
-			local Err = self:Stream(Feet, Goal, Route)
+			self:Stream(Feet, Goal, Route)
 			if self.Pending ~= Route then
 				return
 			end
 			self.Loading = nil
-			if Err then
-				Fail(Err)
-				return
-			end
 		end
 		local Floor = self:GetFloor(Goal)
 		if not Floor then
@@ -120,16 +116,27 @@ end
 
 function Pathfinding:Stream(From, Goal, Route)
 	local Offset = (Goal - From) * Flat
-	local Distance = Offset.Magnitude
+	local Distance, Until = Offset.Magnitude, os.clock() + StreamWait
 	for Step = 0, Distance + StreamStep, StreamStep do
 		local Point = if Distance > 0 then From + Offset.Unit * math.min(Step, Distance) else Goal
-		if not self.World:Raycast(Point + Up * StreamHeight, -Up * StreamHeight * 2, self.Params) then
-			local Ok, Err = pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Point, 5)
-			if self.Pending ~= Route or not Ok then
-				return if Ok then nil else tostring(Err)
+		if not self:HasGround(Point) then
+			local Done = false
+			task.spawn(function()
+				pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, Point, StreamWait)
+				Done = true
+			end)
+			while not Done and not self:HasGround(Point) do
+				if self.Pending ~= Route or os.clock() >= Until then
+					return
+				end
+				task.wait(0.1)
 			end
 		end
 	end
+end
+
+function Pathfinding:HasGround(Point)
+	return self.World:Raycast(Point + Up * StreamHeight, -Up * StreamHeight * 2, self.Params) ~= nil
 end
 
 function Pathfinding:HasReached(Index, Grounded)
