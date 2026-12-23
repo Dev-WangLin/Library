@@ -6,7 +6,8 @@ local LocalPlayer = Players.LocalPlayer
 local Flat, Up, Zero = Vector3.new(1, 0, 1), Vector3.yAxis, Vector3.zero
 local Retarget, Arrive, Stray, Rise, FloorLift, FloorDrop = 6, 1.2, 6, 3, 3, 12
 local StreamStep, StreamHeight, StreamWait = 16, 200, 3
-local WallBox, WallSize, WallLook = Vector3.new(1.6, 2, 0.8), Vector3.new(4, 12, 4), 2
+local WallBox, WallSize, WallLook = Vector3.new(1.6, 2, 0.8), Vector3.new(4, 12, 4), 10
+local WallNear, WallFar, WallTries = 8, 120, 25
 local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
 Pathfinding.__index = Pathfinding
@@ -47,6 +48,7 @@ function Pathfinding:Clear()
 	end
 	table.clear(self.Walls)
 	self.Connection, self.Route, self.Pending, self.Goal, self.Waypoints, self.Reason, self.Loading, self.Stale = nil, nil, nil, nil, nil, nil, nil, nil
+	self.Facing = nil
 	self.Index = 1
 end
 
@@ -86,14 +88,33 @@ function Pathfinding:Request(Feet, Goal)
 			Fail("NoFloor")
 			return
 		end
-		local Ok, Err = pcall(Route.ComputeAsync, Route, Feet, Floor)
-		if self.Pending ~= Route then
-			return
-		end
-		local Points = Ok and Route.Status == Enum.PathStatus.Success and Route:GetWaypoints()
-		if not Points or #Points == 0 then
-			Fail(if Ok then Route.Status.Name else tostring(Err))
-			return
+		local Points
+		for Try = 1, WallTries do
+			local Ok, Err = pcall(Route.ComputeAsync, Route, Feet, Floor)
+			if self.Pending ~= Route then
+				return
+			end
+			Points = Ok and Route.Status == Enum.PathStatus.Success and Route:GetWaypoints()
+			if not Points or #Points == 0 then
+				Fail(if Ok then Route.Status.Name else tostring(Err))
+				return
+			end
+			local Position, Direction = self:FindWall(Points, math.min(2, #Points), #Points, Feet)
+			if not Position or ((Position - Feet) * Flat).Magnitude > WallFar then
+				break
+			elseif Try == WallTries then
+				Fail("Wall")
+				return
+			end
+			if not self:AddWall(Position, Direction) then
+				task.wait(0.1)
+				if self.Pending ~= Route then
+					return
+				end
+			end
+			if self.Humanoid.FloorMaterial ~= Enum.Material.Air then
+				Feet = self:GetFeet()
+			end
 		end
 		if (Points[#Points].Position - Floor).Magnitude > self.Agent.WaypointSpacing then
 			Fail("UnreachableEnd")
@@ -106,6 +127,7 @@ function Pathfinding:Request(Feet, Goal)
 			self.Route:Destroy()
 		end
 		self.Route, self.Waypoints, self.Index, self.Stale, self.Pending = Route, Points, math.min(2, #Points), nil, nil
+		self.Facing = nil
 		self.Connection = Route.Blocked:Connect(function(Index)
 			if self.Route == Route and Index >= self.Index then
 				self.Stale = true
@@ -162,15 +184,11 @@ function Pathfinding:IsOff(Feet)
 	return (Offset * Flat).Magnitude > Stray or math.abs(Offset.Y) > Rise
 end
 
-function Pathfinding:FindWall(Feet)
-	local From = Feet
-	for Index = self.Index, math.min(self.Index + WallLook, #self.Waypoints) do
-		local Point = self.Waypoints[Index]
-		if Point.Action == JumpAction then
-			return
-		end
+function Pathfinding:FindWall(Points, First, Last, From)
+	for Index = First, Last do
+		local Point = Points[Index]
 		local Line = Point.Position - From
-		if (Line * Flat).Magnitude > 0.05 then
+		if Point.Action ~= JumpAction and (Line * Flat).Magnitude > 0.05 then
 			local Direction, Start = (Line * Flat).Unit, From + Up * 3
 			local Hit = self.World:Blockcast(CFrame.lookAt(Start, Start + Direction), WallBox, Line, self.Params)
 			if Hit and Hit.Normal:Dot(Direction) < -0.5 and math.abs(Hit.Normal.Y) < 0.5 then
@@ -185,7 +203,7 @@ function Pathfinding:AddWall(Position, Direction)
 	for _, Wall in self.Walls do
 		local Offset = Wall.CFrame:PointToObjectSpace(Position)
 		if math.max(math.abs(Offset.X), math.abs(Offset.Z)) <= WallSize.X / 2 + 0.1 and math.abs(Offset.Y) <= WallSize.Y / 2 then
-			return
+			return false
 		end
 	end
 	local Center = Position + Direction * WallSize.Z / 2
@@ -196,6 +214,7 @@ function Pathfinding:AddWall(Position, Direction)
 	Modifier.Label, Modifier.Parent = "Wall", Wall
 	Wall.Parent = self.World
 	table.insert(self.Walls, Wall)
+	return true
 end
 
 function Pathfinding:CanDash(Direction, Distance)
@@ -253,12 +272,10 @@ function Pathfinding:Step(Goal, Direct)
 		if Grounded and self.Index <= #Points and self:IsOff(Feet) then
 			self.Stale = true
 		end
-		if Grounded and not self.Pending then
-			local Position, Direction = self:FindWall(Feet)
-			if Position then
-				self:AddWall(Position, Direction)
-				self.Stale = true
-			end
+		if Grounded and self.Index <= #Points then
+			local Position = self:FindWall(Points, self.Index, math.min(self.Index + WallLook, #Points), Feet)
+			self.Facing = Position ~= nil and ((Position - Feet) * Flat).Magnitude <= WallNear
+			self.Stale = self.Stale or Position ~= nil
 		end
 	end
 	if self.Goal and not self.Pending and (Goal - self.Goal).Magnitude > (if Points and self.Index > #Points then Arrive else Retarget) then
@@ -269,6 +286,9 @@ function Pathfinding:Step(Goal, Direct)
 	end
 	if not Points or self.Index > #Points then
 		return if self.Loading then "Loading" elseif Points and not self.Pending then "End" else "Searching", Zero, false
+	end
+	if self.Facing and self.Pending then
+		return "Searching", Zero, false
 	end
 	if not Grounded and self:HasReached(self.Index, Grounded) then
 		return "Moving", Zero, false
