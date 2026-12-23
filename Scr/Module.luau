@@ -6,9 +6,10 @@ local LocalPlayer = Players.LocalPlayer
 local Flat, Up, Zero = Vector3.new(1, 0, 1), Vector3.yAxis, Vector3.zero
 local Retarget, Arrive, Stray, Rise, FloorLift, FloorDrop = 6, 1.2, 6, 3, 3, 12
 local StreamStep, StreamHeight, StreamWait = 16, 200, 3
-local Turns = { 0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150 }
+local Turns = { 30, 60, 90, 120, 150 }
+local Leave, FirstWait = 14, 0.25
 local WallBox, WallSize, WallLook = Vector3.new(1.6, 2, 0.8), Vector3.new(4, 12, 4), 10
-local WallNear, WallClear, WallFar, WallTries = 8, 45, 120, 25
+local WallNear, WallClear, WallFar, WallTries = 4, 45, 120, 25
 local BodyBox, HopBox, HopHeight = Vector3.new(1.8, 2.4, 0.2), Vector3.new(1.8, 4, 0.2), 5.4
 local JumpAction = Enum.PathWaypointAction.Jump
 local Pathfinding = {}
@@ -49,6 +50,7 @@ function Pathfinding:Clear()
 	table.clear(self.Walls)
 	self.Connection, self.Route, self.Pending, self.Goal, self.Waypoints = nil, nil, nil, nil, nil
 	self.Reason, self.Loading, self.Stale, self.Facing = nil, nil, nil, nil
+	self.End, self.AskedAt, self.Turning, self.FacedFrom = nil, nil, nil, nil
 	self.Index = 1
 end
 
@@ -133,15 +135,16 @@ function Pathfinding:ComputeNear(From, Goal)
 	return nil, "NoPath"
 end
 
-function Pathfinding:Use(Points, Route, Stale)
+function Pathfinding:Use(Points, Route, Goal, Stale)
 	if self.Connection then
 		self.Connection:Disconnect()
 	end
 	if self.Route then
 		self.Route:Destroy()
 	end
-	self.Route, self.Waypoints, self.Index = Route, Points, math.min(2, #Points)
-	self.Stale, self.Pending, self.Facing = Stale, nil, nil
+	self.Route, self.Waypoints, self.Index, self.End = Route, Points, math.min(2, #Points), Goal
+	self.Stale, self.Pending, self.Facing, self.AskedAt, self.Turning = Stale, nil, nil, nil, nil
+	self:SkipPassed(self:GetFeet())
 	self.Connection = Route.Blocked:Connect(function(Index)
 		if self.Route == Route and Index >= self.Index then
 			self.Stale = true
@@ -149,9 +152,57 @@ function Pathfinding:Use(Points, Route, Stale)
 	end)
 end
 
+function Pathfinding:GetSpot(Index, Feet)
+	local Points = self.Waypoints
+	local From, To = Points[math.max(Index - 1, 1)].Position, Points[Index].Position
+	local Line = To - From
+	return From + Line * math.clamp((Feet - From):Dot(Line) / math.max(Line:Dot(Line), 0.001), 0, 1)
+end
+
+function Pathfinding:SkipPassed(Feet)
+	local Points = self.Waypoints
+	if self.Index > #Points or Points[self.Index].Action == JumpAction then
+		return
+	end
+	local Best, BestAway = self.Index, ((self:GetSpot(self.Index, Feet) - Feet) * Flat).Magnitude - 0.75
+	for Index = self.Index + 1, math.min(self.Index + 6, #Points) do
+		if Points[Index].Action == JumpAction then
+			break
+		end
+		local Spot = self:GetSpot(Index, Feet)
+		local Line = (Spot - Feet) * Flat
+		if Line.Magnitude < BestAway and math.abs(Spot.Y - Feet.Y) < Rise and (Line.Magnitude < 0.5 or self:GetOpen(Line.Unit, Line.Magnitude, Feet) >= Line.Magnitude - 0.1) then
+			Best, BestAway = Index, Line.Magnitude
+		end
+	end
+	self.Index = Best
+end
+
+function Pathfinding:GetLength(Points, Index, From)
+	local Total = 0
+	for At = Index, #Points do
+		Total += (Points[At].Position - From).Magnitude
+		From = Points[At].Position
+	end
+	return Total
+end
+
+function Pathfinding:ShouldKeep(Points, From, Goal)
+	local Old, Feet = self.Waypoints, self:GetFeet()
+	if not Old or self.Stale or self.Facing or self.Index > #Old then
+		return false
+	end
+	local Now, Next = (Old[self.Index].Position - Feet) * Flat, (Points[math.min(3, #Points)].Position - Feet) * Flat
+	if Now.Magnitude < 0.1 or Next.Magnitude < 0.1 or Now.Unit:Dot(Next.Unit) > 0 then
+		return false
+	end
+	local Left = self:GetLength(Old, self.Index, Feet) + (Goal - Old[#Old].Position).Magnitude
+	return self:GetLength(Points, 2, From) > Left * 0.8
+end
+
 function Pathfinding:Request(Goal)
 	local Job = {}
-	self.Pending, self.Goal = Job, Goal
+	self.Pending, self.Goal, self.AskedAt = Job, Goal, self.AskedAt or os.clock()
 	for Index = #self.Walls, 1, -1 do
 		if (self.Walls[Index].Position - self.Root.Position).Magnitude > 200 then
 			self.Walls[Index]:Destroy()
@@ -181,7 +232,7 @@ function Pathfinding:Request(Goal)
 			Fail("NoFloor")
 			return
 		end
-		for _ = 1, WallTries do
+		for Try = 1, WallTries do
 			local From = self:GetStart()
 			local Points, Route = self:Compute(From, Floor)
 			if not Points and self.Loose and self.Pending == Job then
@@ -202,8 +253,13 @@ function Pathfinding:Request(Goal)
 				Loaded = true
 			else
 				local Near, Marked = self:MarkWalls(Points, From)
-				if not Near or Near > WallClear then
-					self:Use(Points, Route, Marked or nil)
+				local Walking = self.Waypoints and self.Index <= #self.Waypoints and not self.Facing
+				if not Near and self:ShouldKeep(Points, From, Goal) then
+					Route:Destroy()
+					self.Pending, self.AskedAt = nil, nil
+					return
+				elseif not Near or Near > WallClear and (not Marked or not Walking or Try >= 8) then
+					self:Use(Points, Route, Goal, Marked or nil)
 					return
 				end
 				Route:Destroy()
@@ -268,26 +324,45 @@ function Pathfinding:MustLand(Index)
 end
 
 function Pathfinding:IsOff(Feet)
-	local Points = self.Waypoints
-	local From, To = Points[math.max(self.Index - 1, 1)].Position, Points[self.Index].Position
-	local Line = To - From
-	local Offset = Feet - (From + Line * math.clamp((Feet - From):Dot(Line) / math.max(Line:Dot(Line), 0.001), 0, 1))
+	local Offset = Feet - self:GetSpot(self.Index, Feet)
 	return (Offset * Flat).Magnitude > Stray or math.abs(Offset.Y) > Rise
+end
+
+function Pathfinding:GetHit(From, To, Height, Most)
+	local Line = To - From
+	if (Line * Flat).Magnitude <= 0.05 then
+		return
+	end
+	local Direction = (Line * Flat).Unit
+	local Start = From + Up * (Height or 3) - Direction
+	local Hit = self.World:Blockcast(CFrame.lookAt(Start, Start + Direction), WallBox, Line + Direction, self.Params)
+	if Hit and Hit.Normal:Dot(Direction) < (Most or -0.5) and math.abs(Hit.Normal.Y) < 0.5 then
+		return Hit.Position, Direction
+	end
 end
 
 function Pathfinding:FindWall(Points, First, Last, From)
 	for Index = First, Last do
 		local Point = Points[Index]
-		local Line = Point.Position - From
-		if Point.Action ~= JumpAction and (Line * Flat).Magnitude > 0.05 then
-			local Direction, Start = (Line * Flat).Unit, From + Up * 3
-			local Hit = self.World:Blockcast(CFrame.lookAt(Start, Start + Direction), WallBox, Line, self.Params)
-			if Hit and Hit.Normal:Dot(Direction) < -0.5 and math.abs(Hit.Normal.Y) < 0.5 then
-				return Hit.Position, Direction, Index
+		local Jump = Point.Action == JumpAction
+		if not Jump or Point.Position.Y - From.Y < Rise then
+			local Position, Direction = self:GetHit(From, Point.Position, 3, Jump and -0.2)
+			if Position and (not Jump or self:GetHit(From, Point.Position, HopHeight + 2, -0.2)) then
+				return Position, Direction, Index
 			end
 		end
 		From = Point.Position
 	end
+end
+
+function Pathfinding:GetAim(Feet)
+	local Point = self.Waypoints[self.Index]
+	if Point.Action == JumpAction or not self:GetHit(Feet, Point.Position) then
+		return Point.Position
+	end
+	local Spot = self:GetSpot(self.Index, Feet)
+	local Line = Point.Position - Spot
+	return if Line.Magnitude > 1.5 then Spot + Line.Unit * 1.5 else Point.Position
 end
 
 function Pathfinding:MarkWalls(Points, From)
@@ -329,10 +404,14 @@ function Pathfinding:GetOpen(Way, Length, From)
 		end
 		local Start = Last + Up * 3.2
 		local Hit = self.World:Blockcast(CFrame.lookAt(Start, Start + Way), BodyBox, Floor.Position - Last, self.Params)
-		if Hit and Hit.Normal.Y < 0.5 then
+		local Into = Hit and Hit.Normal.Y < 0.5 and (Hit.Normal * Flat):Dot(Way)
+		if Into and Into < -0.35 then
 			break
 		end
 		Last, Open = Floor.Position, Open + Step
+		if Into and Into < 0 then
+			Last += (Hit.Normal * Flat).Unit * (0.05 - Into * Step)
+		end
 	end
 	return Open, Last
 end
@@ -349,21 +428,52 @@ function Pathfinding:CanHop(Way)
 	return Floor ~= nil and Floor.Position.Y - Feet.Y > 1 and Floor.Normal.Y > 0.5
 end
 
-function Pathfinding:GoAround(Way, Length)
-	local Best, BestOpen = Zero, 1.5
-	for _, Angle in Turns do
-		local Turned = CFrame.Angles(0, math.rad(Angle * self.Side), 0) * Way
-		local Open = self:GetOpen(Turned, Length)
-		if Open >= Length * 0.9 then
-			if Angle < 0 then
-				self.Side = -self.Side
-			end
-			return Turned, false
-		elseif Angle == 0 and Open <= 3 and self:CanHop(Way) then
-			return Way, true
-		elseif Open > BestOpen then
-			Best, BestOpen = Turned, Open
+function Pathfinding:GoAround(Way, Length, Far)
+	local Now, Turning = os.clock(), self.Turning
+	if Turning and (Now - Turning.SeenAt > 0.5 or Turning.Way:Dot(Way) < 0) then
+		Turning, self.Turning = nil, nil
+	end
+	local Straight = if Turning then math.clamp(Far or Length, Length, Leave) else Length
+	local Open = self:GetOpen(Way, Straight)
+	if Open >= Straight * 0.9 then
+		self.Turning = nil
+		return Way, false
+	elseif Open <= 3 and self:CanHop(Way) then
+		return Way, true
+	end
+	if Turning then
+		Turning.SeenAt = Now
+		if Now < Turning.Until and self:GetOpen(Turning.Heading, 3) >= 2.7 then
+			return Turning.Heading, false
 		end
+	end
+	local Best, BestOpen, BestSide = if Open > 1.5 then Way else Zero, math.max(Open, 1.5), self.Side
+	local function Try(Side, First, Last)
+		for Index = First, Last do
+			local Turned = CFrame.Angles(0, math.rad(Turns[Index] * Side), 0) * Way
+			local Free = self:GetOpen(Turned, Length)
+			if Free > BestOpen then
+				Best, BestOpen, BestSide = Turned, Free, Side
+			end
+			if Free >= Length * 0.9 then
+				return Index
+			end
+		end
+	end
+	if Turning then
+		if not Try(self.Side, 1, 4) and not Try(-self.Side, 1, 4) and not Try(self.Side, 5, 5) then
+			Try(-self.Side, 5, 5)
+		end
+	else
+		for Index = 1, 5 do
+			if Try(self.Side, Index, Index) or Try(-self.Side, Index, Index) then
+				break
+			end
+		end
+	end
+	self.Side = BestSide
+	if Best.Magnitude > 0 then
+		self.Turning = { Way = if Turning then Turning.Way else Way, Heading = Best, SeenAt = Now, Until = Now + 0.25 }
 	end
 	return Best, false
 end
@@ -373,7 +483,24 @@ function Pathfinding:Steer(Goal)
 	if Offset.Magnitude <= 1 then
 		return Zero, false
 	end
-	return self:GoAround(Offset.Unit, math.min(6, Offset.Magnitude))
+	if Offset.Magnitude <= 3 then
+		return if self:GetOpen(Offset.Unit, Offset.Magnitude) >= Offset.Magnitude * 0.9 then Offset.Unit else Zero, false
+	end
+	return self:GoAround(Offset.Unit, math.min(6, Offset.Magnitude), Offset.Magnitude)
+end
+
+function Pathfinding:Start(Goal)
+	local Offset, Speed = (Goal - self.Root.Position) * Flat, self.Root.AssemblyLinearVelocity * Flat
+	if not self.AskedAt or os.clock() - self.AskedAt > FirstWait or Offset.Magnitude <= 1 then
+		return self:Steer(Goal)
+	end
+	local Length = math.min(Leave, Offset.Magnitude)
+	if self:GetOpen(Offset.Unit, Length) >= Length * 0.9 then
+		return Offset.Unit, false
+	elseif Speed.Magnitude > 4 and Speed.Unit:Dot(Offset.Unit) > 0 and self:GetOpen(Speed.Unit, 4) >= 3.6 then
+		return Speed.Unit, false
+	end
+	return Zero, false
 end
 
 function Pathfinding:AddWall(Position, Direction)
@@ -442,37 +569,56 @@ function Pathfinding:Step(Goal, Direct)
 		return "NoPath", Zero, false
 	end
 	local Points = self.Waypoints
+	if self.FacedFrom and ((Feet - self.FacedFrom) * Flat).Magnitude > 3 then
+		self.FacedFrom = nil
+	end
 	if Points then
 		while self.Index <= #Points and self:HasReached(self.Index, Grounded) and (Grounded or not self:MustLand(self.Index)) do
 			self.Index += 1
 		end
+		if Grounded then
+			self:SkipPassed(Feet)
+		end
 		if Grounded and self.Index <= #Points then
-			local Position, Direction = self:FindWall(Points, self.Index, math.min(self.Index + WallLook, #Points), Feet)
+			local Position, Direction = self:FindWall(Points, self.Index, math.min(self.Index + WallLook, #Points), self:GetSpot(self.Index, Feet) * Flat + Up * Feet.Y)
+			if not Position and Points[self.Index].Action ~= JumpAction then
+				Position, Direction = self:GetHit(Feet, self:GetAim(Feet))
+				if Position and ((Position - Feet) * Flat):Dot(Direction) > 1.5 then
+					Position = nil
+				end
+			end
 			self.Facing = Position ~= nil and ((Position - Feet) * Flat).Magnitude <= WallNear
+			if self.Facing and not self.FacedFrom then
+				self.FacedFrom, self.FacedAt = Feet, os.clock()
+			elseif self.Facing and os.clock() - self.FacedAt > 2.5 then
+				self.Reason, self.Pending = "Wall", nil
+				return "NoPath", Zero, false
+			end
 			if Position and not self.Pending then
 				self:AddWide(Position, Direction)
 			end
 			self.Stale = self.Stale or Position ~= nil or self:IsOff(Feet)
 		end
 	end
-	if self.Goal and not self.Pending and (Goal - self.Goal).Magnitude > (if Points and self.Index > #Points then Arrive else Retarget) then
-		self.Stale = true
-	end
-	if Grounded and not self.Pending and (self.Stale or not self.Goal) then
+	local Moved = self.Goal and (if Points and self.Index > #Points then (Goal - self.End).Magnitude > Arrive else (Goal - self.Goal).Magnitude > Retarget)
+	local Done = Points and self.Index > #Points and not Moved and ((self.End - Feet) * Flat).Magnitude < 4
+	if Grounded and not Done and not self.Pending and (self.Stale or Moved or not self.Goal) then
 		self:Request(Goal)
 	end
-	if not Points or self.Index > #Points then
-		if Points and not self.Pending then
+	if not Points then
+		return if self.Loading then "Loading" else "Searching", self:Start(Goal)
+	elseif self.Index > #Points then
+		if Done or not self.Pending and not Moved then
 			return "End", Zero, false
 		end
-		return if self.Loading then "Loading" else "Searching", self:Steer(Goal)
+		return "Searching", self:Start(Goal)
 	elseif self.Facing then
 		return "Searching", self:Steer(Points[math.min(self.Index + 2, #Points)].Position)
 	elseif not Grounded and self:HasReached(self.Index, Grounded) then
 		return "Moving", Zero, false
 	end
 	local Point = Points[self.Index]
-	local Toward = (Point.Position - Feet) * Flat
+	local Toward = (self:GetAim(Feet) - Feet) * Flat
 	return "Moving", if Toward.Magnitude > 0.01 then Toward.Unit else Zero, Grounded and Point.Action == JumpAction
 end
 
