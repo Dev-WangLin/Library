@@ -1228,7 +1228,7 @@ function Column:Layout(Animated: boolean?)
 		Y += Target.TotalH + Metrics.SectionGap
 	end
 	self.ContentH = math.max(0, Y - Metrics.SectionGap)
-	self.Scroll.CanvasSize = Offset(0, self.ContentH * Runtime.Scale)
+	self.Scroll.CanvasSize = Offset(0, self.ContentH)
 	self:ClampScroll()
 	self:UpdateEdges()
 end
@@ -2114,7 +2114,7 @@ local function CreateDropdown(Win: any, Parent: Instance, Options: { [string]: a
 			end)
 			table.insert(Rows, Row)
 		end
-		List.CanvasSize = Offset(0, Count * Metrics.ListRowH * Runtime.Scale)
+		List.CanvasSize = Offset(0, Count * Metrics.ListRowH)
 		EmptyText.Visible = Count == 0
 		Draw(false)
 	end
@@ -2566,7 +2566,7 @@ function Section:Listbox(Options: { [string]: any }): any
 			Row.Button.MouseButton1Click:Connect(function() Listbox:Set(Option) end)
 			table.insert(Rows, Row)
 		end
-		Frame.CanvasSize = Offset(0, (4 + #OptionsList * Metrics.ListRowH) * Runtime.Scale)
+		Frame.CanvasSize = Offset(0, 4 + #OptionsList * Metrics.ListRowH)
 		EmptyText.Visible = #OptionsList == 0
 		Draw(false)
 	end
@@ -2951,7 +2951,7 @@ function Section:PlayerList(Options: { [string]: any }): any
 			end
 			PlaceRow(Row)
 		end
-		Frame.CanvasSize = Offset(0, (Y + 2) * Runtime.Scale)
+		Frame.CanvasSize = Offset(0, Y + 2)
 		EmptyText.Visible = Count == 0
 		SetText(EmptyText, #Ordered > 0 and "No matches" or "No players")
 	end
@@ -4446,15 +4446,15 @@ function Tab:Items(Options: { [string]: any }): any
 			end
 		end
 		EmptyText.Visible = Count == 0
-		List.CanvasSize = Offset(0, math.ceil(Count / 2) * (CardH + Gap) * Runtime.Scale)
+		List.CanvasSize = Offset(0, math.ceil(Count / 2) * (CardH + Gap))
 	end
 	CreateSearchBar(self.Page, Offset(Metrics.Pad + 1, 1), Dim2(1, -Metrics.Pad * 2 - 2, 0, Metrics.InputH - 2), Options.Placeholder or "Search", PlaceCards)
 
 	local function OpenChoices(Card: any)
-		Win:Dialog({ Title = Options.Title, Text = Options.Text, Buttons = {}, Content = function(Body: Frame, Width: number, Handle: any): number
+		Win:Dialog({ Title = Options.Title, Text = Options.Text, Width = math.min(460, Win.Width - 40), Buttons = {}, Content = function(Body: Frame, Width: number, Handle: any): number
 			local Columns, CellGap = 5, 6
 			local Cell = Floor((Width - CellGap * (Columns - 1)) / Columns)
-			local GridH = math.min(math.ceil(#Card.Choices / Columns), 4) * (Cell + CellGap) - CellGap
+			local GridH = math.min(math.ceil(#Card.Choices / Columns) * (Cell + CellGap) - CellGap, Win.Height - 230)
 			local Picked, Cells = Card.Choice, {}
 			local Grid = Create("ScrollingFrame", { Position = Offset(0, Metrics.InputH + 10), Size = Offset(Width, GridH), ClipsDescendants = true }, Body)
 			local NoneText = CreateLabel(Grid, { Fg = "InactiveText", Text = "No matches", TextSize = 13 })
@@ -4497,7 +4497,7 @@ function Tab:Items(Options: { [string]: any }): any
 					end
 				end
 				NoneText.Visible = Count == 0
-				Grid.CanvasSize = Offset(0, (math.ceil(Count / Columns) * (Cell + CellGap) - CellGap) * Runtime.Scale)
+				Grid.CanvasSize = Offset(0, math.ceil(Count / Columns) * (Cell + CellGap) - CellGap)
 			end
 			for Index, Choice in Card.Choices do
 				local Hover = false
@@ -5113,7 +5113,7 @@ function Window:CreateSearch()
 			end)
 			table.insert(self.Results, { Line = Line, Title = Title, Path = Path, Entry = Entry, TitleY = Title.Position.Y.Offset })
 		end
-		List.CanvasSize = Offset(0, (4 + Limit * Metrics.ListRowH) * Runtime.Scale)
+		List.CanvasSize = Offset(0, 4 + Limit * Metrics.ListRowH)
 		Empty.Visible = Limit == 0
 		Search.Entries = MatchSearch
 		Search.Selected = 1
