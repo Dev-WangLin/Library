@@ -3465,7 +3465,7 @@ function Window:EspTag(Parent: Instance): any
 		local Bar = Create("Frame", { BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.5, Visible = false }, Parent)
 		Tag.Bars[Key] = { Frame = Bar, Fill = Create("Frame", { AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar) }
 	end
-	for _, Key in { "Name", "Team", "Id", "Distance", "Weapon" } do
+	for _, Key in { "Name", "Team", "Id", "Streak", "Distance", "Weapon" } do
 		Tag.Labels[Key] = Create("TextLabel", {
 			TextStrokeTransparency = 0.5, TextSize = 12,
 			AutomaticSize = Enum.AutomaticSize.X, Size = Offset(0, 14), TextYAlignment = Enum.TextYAlignment.Center,
@@ -3552,12 +3552,17 @@ function Section:EspPreview(Options: { [string]: any }): any
 	local Model
 
 	function Object:Set(Layout: { [string]: any }, Silent: boolean?)
+		local Json = HttpService:JSONEncode(Layout)
+		for Key in Tag.Labels do
+			if not string.find(Json, `"{Key}"`, 1, true) then table.insert(Layout.Right.Rows, { Key }) end
+		end
 		Object.Value = Layout
 		Tag:SetLayout(Layout)
 		if not Silent then Changed(Object, Layout) end
 	end
 	function Object:Update(Data: { [string]: any })
 		Tag:Set(Data)
+		View.ImageColor3 = Color3.new(1, 1, 1):Lerp(Data.Color, Data.Highlight and 0.35 or 0)
 		Skeleton.Visible = Data.Skeleton == true
 		Skeleton.Color3, Skeleton.Transparency = Data.Colors.Skeleton.Value, Data.Colors.Skeleton.Alpha
 	end
@@ -3739,7 +3744,7 @@ function Section:EspPreview(Options: { [string]: any }): any
 
 	Object:Set(Options.Default or {
 		Top = { Bars = {}, Rows = { { "Name" } } }, Bottom = { Bars = {}, Rows = { { "Distance" }, { "Weapon" } } },
-		Left = { Bars = { "Armor" }, Rows = { { "Team" } } }, Right = { Bars = { "Health" }, Rows = { { "Id" } } },
+		Left = { Bars = { "Armor" }, Rows = { { "Team" } } }, Right = { Bars = { "Health" }, Rows = { { "Id" }, { "Streak" } } },
 	}, true)
 	Register(self, Object, Options, Item)
 	table.insert(Win.Connections, LocalPlayer.CharacterAppearanceLoaded:Connect(function(Character: Model) Object:SetModel(Character) end))
