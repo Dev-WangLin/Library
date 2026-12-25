@@ -3442,7 +3442,109 @@ function Section:Image(Options: { [string]: any }): any
 	return Object
 end
 
-for _, MethodName in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider", "Image" } do
+function Window:EspTag(Parent: Instance): any
+	local Corners = Create("Frame", { Size = Dim2(1, 0, 1, 0) }, Parent)
+	local Lines, Labels, Fills = {}, {}, {}
+	for _, X in { 0, 1 } do
+		for _, Y in { 0, 1 } do
+			for _, Size in { Dim2(0.25, 0, 0, 2), Dim2(0, 2, 0.2, 0) } do
+				table.insert(Lines, Create("Frame", { BackgroundTransparency = 0, AnchorPoint = Vec2(X, Y), Position = Dim2(X, 0, Y, 0), Size = Size }, Corners))
+			end
+		end
+	end
+	local function AddBar(Key: string, X: number, Color: Color3)
+		local Bar = Create("Frame", {
+			BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.5, AnchorPoint = Vec2(1 - X, 0), Position = Dim2(X, X * 10 - 5, 0, 0), Size = Dim2(0, 3, 1, 0),
+		}, Parent)
+		Fills[Key] = Create("Frame", { BackgroundColor3 = Color, BackgroundTransparency = 0, AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar)
+	end
+	local function AddLabel(Key: string, Anchor: Vector2, Position: UDim2, Align: string, Color: Color3)
+		Labels[Key] = Create("TextLabel", {
+			TextColor3 = Color, TextStrokeTransparency = 0.5, TextSize = 12, AnchorPoint = Anchor, Position = Position, Size = Offset(200, 14),
+			TextXAlignment = Enum.TextXAlignment[Align], TextYAlignment = Enum.TextYAlignment.Center,
+		}, Parent)
+	end
+	AddBar("Armor", 0, Color3.fromRGB(54, 110, 255))
+	AddBar("Health", 1, Color3.new(1, 1, 1))
+	AddLabel("Name", Vec2(0.5, 1), Dim2(0.5, 0, 0, -4), "Center", Color3.new(1, 1, 1))
+	AddLabel("Team", Vec2(1, 0), Dim2(0, -13, 0, 0), "Right", Color3.new(1, 1, 1))
+	AddLabel("Id", Vec2(0, 0), Dim2(1, 13, 0, 0), "Left", Color3.new(1, 1, 1))
+	AddLabel("Distance", Vec2(0.5, 0), Dim2(0.5, 0, 1, 4), "Center", Color3.new(1, 1, 1))
+	AddLabel("Weapon", Vec2(0.5, 0), Dim2(0.5, 0, 1, 18), "Center", Color3.fromRGB(240, 70, 60))
+
+	local Tag: any = {}
+	function Tag:Set(Data: { [string]: any })
+		Corners.Visible = Data.Box == true
+		for _, Line in Lines do Line.BackgroundColor3 = Data.Color end
+		Labels.Team.TextColor3 = Data.Color
+		for Key, Label in Labels do
+			Label.Visible = Data[Key] ~= nil
+			if Data[Key] then SetText(Label, Data[Key]) end
+		end
+		Labels.Weapon.Position = Dim2(0.5, 0, 1, Data.Distance and 18 or 4)
+		for Key, Fill in Fills do
+			Fill.Parent.Visible = Data[Key] ~= nil
+			Fill.Size = Dim2(1, 0, math.clamp(Data[Key] or 0, 0, 1), 0)
+		end
+	end
+	return Tag
+end
+
+function Section:EspPreview(Options: { [string]: any }): any
+	local Win, LocalPlayer = self.Window, Players.LocalPlayer
+	local Height = Options.Height or 300
+	local BoxHeight = Height - 100
+	local Item = self:CreateItem(Height, "EspPreview", nil, false)
+	local Card = Create("Frame", {
+		Bg = "Element", Position = Offset(1, 1), Size = Dim2(1, -2, 1, -2), Radius = Metrics.CardRadius, Border = "Outline", ClipsDescendants = true,
+	}, Item.Frame)
+	local View = Create("ViewportFrame", { Size = Dim2(1, 0, 1, 0), Ambient = Color3.fromRGB(190, 190, 190), LightDirection = Vector3.new(0.4, -0.6, 1) }, Card)
+	local Camera = Create("Camera", { FieldOfView = 10, CFrame = CFrame.lookAt(Vector3.new(0, 0, -3 * (Height - 2) / BoxHeight / math.tan(math.rad(5))), Vector3.zero) }, View)
+	View.CurrentCamera = Camera
+	local Object: any = { Item = Item, Instance = View }
+	local Tag = Win:EspTag(Create("Frame", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), Size = Offset(Floor(BoxHeight * 2 / 3), BoxHeight) }, Card))
+	local Model
+
+	function Object:Set(Data: { [string]: any }) Tag:Set(Data) end
+	function Object:SetModel(Character: Model)
+		local Archivable = Character.Archivable
+		Character.Archivable = true
+		local Clone = Character:Clone()
+		Character.Archivable = Archivable
+		local Joints, Placed = {}, {}
+		for _, Child in Clone:GetDescendants() do
+			if Child:IsA("LuaSourceContainer") or Child:IsA("Sound") or Child:IsA("BillboardGui") then
+				Child:Destroy()
+			elseif Child:IsA("JointInstance") and Child.Part0 and Child.Part1 then
+				table.insert(Joints, { Child.Part0, Child.Part1, Child.C0 * Child.C1:Inverse() })
+			elseif (Child:IsA("AnimationConstraint") or Child:IsA("RigidConstraint")) and Child.Attachment0 and Child.Attachment1 then
+				table.insert(Joints, { Child.Attachment0.Parent, Child.Attachment1.Parent, Child.Attachment0.CFrame * Child.Attachment1.CFrame:Inverse() })
+			end
+		end
+		local function Place(Part: BasePart, Frame: CFrame)
+			Placed[Part] = true
+			Part.Anchored = true
+			Part.CFrame = Frame
+			for _, Joint in Joints do
+				if Joint[1] == Part and not Placed[Joint[2]] then
+					Place(Joint[2], Frame * Joint[3])
+				elseif Joint[2] == Part and not Placed[Joint[1]] then
+					Place(Joint[1], Frame * Joint[3]:Inverse())
+				end
+			end
+		end
+		Place(Clone:WaitForChild("HumanoidRootPart"), CFrame.Angles(0, math.rad(20), 0))
+		if Model then Model:Destroy() end
+		Model = Clone
+		Clone.Parent = View
+	end
+
+	table.insert(Win.Connections, LocalPlayer.CharacterAppearanceLoaded:Connect(function(Character: Model) Object:SetModel(Character) end))
+	if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then Object:SetModel(LocalPlayer.Character) end
+	return Object
+end
+
+for _, MethodName in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider", "Image", "EspPreview" } do
 	local CreateFn = Section[MethodName]
 	Section[MethodName] = function(SectionRef: any, Options: any, ...: any)
 		local Object = CreateFn(SectionRef, Options, ...)
