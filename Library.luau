@@ -3461,13 +3461,13 @@ function Window:EspTag(Parent: Instance): any
 		Create("UIListLayout", { HorizontalAlignment = Enum.HorizontalAlignment[Side.Align], SortOrder = Enum.SortOrder.LayoutOrder }, Side.Frame)
 		Sides[Name] = Side
 	end
-	for Key, Color in { Health = Color3.new(1, 1, 1), Armor = Color3.fromRGB(54, 110, 255) } do
+	for _, Key in { "Health", "Armor" } do
 		local Bar = Create("Frame", { BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.5, Visible = false }, Parent)
-		Tag.Bars[Key] = { Frame = Bar, Fill = Create("Frame", { BackgroundColor3 = Color, BackgroundTransparency = 0, AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar) }
+		Tag.Bars[Key] = { Frame = Bar, Fill = Create("Frame", { AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar) }
 	end
 	for _, Key in { "Name", "Team", "Id", "Distance", "Weapon" } do
 		Tag.Labels[Key] = Create("TextLabel", {
-			TextColor3 = Key == "Weapon" and Color3.fromRGB(240, 70, 60) or Color3.new(1, 1, 1), TextStrokeTransparency = 0.5, TextSize = 12,
+			TextStrokeTransparency = 0.5, TextSize = 12,
 			AutomaticSize = Enum.AutomaticSize.X, Size = Offset(0, 14), TextYAlignment = Enum.TextYAlignment.Center,
 		})
 	end
@@ -3498,6 +3498,14 @@ function Window:EspTag(Parent: Instance): any
 		Corners.Visible = Data.Box == true
 		for _, Line in Lines do Line.BackgroundColor3 = Data.Color end
 		Tag.Labels.Team.TextColor3 = Data.Color
+		for Key, Color in Data.Colors do
+			local Label, Bar = Tag.Labels[Key], Tag.Bars[Key]
+			if Label then
+				Label.TextColor3, Label.TextTransparency, Label.TextStrokeTransparency = Color.Value, Color.Alpha, 0.5 + Color.Alpha / 2
+			elseif Bar then
+				Bar.Fill.BackgroundColor3, Bar.Fill.BackgroundTransparency, Bar.Frame.BackgroundTransparency = Color.Value, Color.Alpha, 0.5 + Color.Alpha / 2
+			end
+		end
 		for Key, Label in Tag.Labels do
 			if Data[Key] then SetText(Label, Data[Key]) end
 		end
@@ -3536,7 +3544,7 @@ function Section:EspPreview(Options: { [string]: any }): any
 	local Camera = Create("Camera", { FieldOfView = 10, CFrame = CFrame.lookAt(Vector3.new(0, 0, -3 * (Height - 2) / BoxHeight / math.tan(math.rad(5))), Vector3.zero) }, View)
 	View.CurrentCamera = Camera
 	local Box = Create("Frame", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), Size = Offset(Floor(BoxHeight * 2 / 3), BoxHeight) }, Card)
-	local Skeleton = Create("Path2D", { Color3 = Color3.new(1, 1, 1), Thickness = 1, Visible = false }, Box)
+	local Skeleton = Create("Path2D", { Thickness = 1, Visible = false }, Box)
 	local Tag = Win:EspTag(Box)
 	local Marker = Create("Frame", { Bg = "Accent", Visible = false, ZIndex = 3 }, Card)
 	local Grip = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 4 }, Card)
@@ -3551,6 +3559,7 @@ function Section:EspPreview(Options: { [string]: any }): any
 	function Object:Update(Data: { [string]: any })
 		Tag:Set(Data)
 		Skeleton.Visible = Data.Skeleton == true
+		Skeleton.Color3, Skeleton.Transparency = Data.Colors.Skeleton.Value, Data.Colors.Skeleton.Alpha
 	end
 	function Object:SetModel(Character: Model)
 		local Archivable = Character.Archivable
