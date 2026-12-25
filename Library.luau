@@ -4257,7 +4257,8 @@ function Window:OpenDialog(Handle: any)
 		Position = Offset(Pad * 2, 42), Size = Offset(Width - Pad * 4, 200),
 	}, Modal)
 	local Fader = CreateGroupFader(Host, Overlay, 0)
-	local Buttons, Height = {}, 120
+	local Content = Options.Content and Create("Frame", {}, Modal)
+	local Buttons, Height, ContentHeight = {}, 120, 0
 
 	local function GetDialogPos(OffsetY: number): UDim2
 		return Offset(Floor((self.Width - Width) / 2), Floor((self.Height - Height) / 2) + OffsetY)
@@ -4266,7 +4267,11 @@ function Window:OpenDialog(Handle: any)
 	local function Layout()
 		local TextHeight = (Options.Text and Options.Text ~= "") and math.ceil(GetTextSize(Body).Y) or 0
 		local RowY = 42 + TextHeight + (TextHeight > 0 and 18 or 4)
-		Height = RowY + 28 + Pad * 2
+		if Content then
+			Content.Position, Content.Size = Offset(Pad * 2, RowY - 4), Offset(Width - Pad * 4, ContentHeight)
+			RowY += ContentHeight - 4
+		end
+		Height = RowY + (#Buttons > 0 and 28 or 0) + Pad * 2
 		Modal.Size = Offset(Width, Height)
 		local X = Width - Pad * 2
 		for Index = #Buttons, 1, -1 do
@@ -4367,6 +4372,7 @@ function Window:OpenDialog(Handle: any)
 		Buttons[Index] = Button
 	end
 	Handle.Buttons = Buttons
+	if Content then ContentHeight = Options.Content(Content, Width - Pad * 4, Handle) end
 	Body:GetPropertyChangedSignal("TextBounds"):Connect(Layout)
 	Layout()
 
@@ -4386,6 +4392,175 @@ function Window:OpenDialog(Handle: any)
 	Modal.Position = GetDialogPos(10)
 	Animate(Modal, "Position", GetDialogPos(0), "Smooth")
 	Fader:Show()
+end
+
+local function ShowChoice(Holder: Frame, Choice: any)
+	Holder:ClearAllChildren()
+	if Choice.Image then
+		Create("ImageLabel", { Size = Dim2(1, 0, 1, 0), Image = Choice.Image, ScaleType = Enum.ScaleType.Fit }, Holder)
+	elseif Choice.Model then
+		local View = Create("ViewportFrame", { Size = Dim2(1, 0, 1, 0), Ambient = Color3.fromRGB(130, 130, 130), LightColor = Color3.fromRGB(120, 120, 120) }, Holder)
+		local Model = Choice.Model:Clone()
+		Model:PivotTo(CFrame.identity)
+		for _, Part in Model:GetDescendants() do
+			if Part:IsA("BasePart") and Part.Transparency == 1 then Part:Destroy() end
+		end
+		Model.Parent = View
+		local Center, Size = Model:GetBoundingBox()
+		local Long = math.max(Size.X, Size.Y, Size.Z)
+		View.CurrentCamera = Create("Camera", {
+			FieldOfView = 10,
+			CFrame = CFrame.lookAt(Center.Position + Vector3.new(0, 0, Long * 0.4 / math.tan(math.rad(5))), Center.Position) * CFrame.Angles(0, 0, math.rad(Size.X == Long and -45 or 45)),
+		}, View)
+	else
+		CreateIcon(Holder, "ban", 18, "InactiveText", nil, { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0) })
+	end
+end
+
+function Tab:Items(Options: { [string]: any }): any
+	local Win = self.Window
+	local CardH, Gap, Top = 54, 8, Metrics.InputH + 36
+	local Object: any = { Cards = {} }
+
+	local function CreateSearchBar(Parent: Instance, Position: UDim2, Size: UDim2, Placeholder: string, OnChange: (string) -> ())
+		local Field = CreateInput(Parent, { Position = Position, Size = Size, Placeholder = Placeholder, Bg = "Element" })
+		CreateIcon(Field.Frame, "search", 14, "InactiveText", nil, { Position = Offset(7, 5) })
+		Field.Box.Position, Field.Box.Size = Offset(27, 0), Dim2(1, -34, 1, -1)
+		Field.Placeholder.Position, Field.Placeholder.Size = Offset(28, Field.Placeholder.Position.Y.Offset), Dim2(1, -36, 0, Metrics.InputH - 1)
+		Field.Box:GetPropertyChangedSignal("Text"):Connect(function() OnChange(string.lower(Field.Box.Text)) end)
+	end
+
+	CreateIcon(self.Page, Options.Icon or "box", 16, "InactiveText", nil, { Position = Offset(Metrics.Pad + 1, Metrics.InputH + 11) })
+	CreateLabel(self.Page, { Text = Options.Name, X = Metrics.Pad + 27, Y = Metrics.InputH + 11, Fg = "InactiveText" })
+	local List = Create("ScrollingFrame", { Position = Offset(Metrics.Pad, Top), Size = Dim2(1, -Metrics.Pad * 2, 1, -Top), ClipsDescendants = true }, self.Page)
+	local EmptyText = CreateLabel(List, { Fg = "InactiveText", Text = "No matches", TextSize = 13, X = 2, Visible = false })
+
+	local function PlaceCards(Query: string)
+		local Count = 0
+		for _, Card in Object.Cards do
+			Card.Button.Visible = string.find(string.lower(Card.Name .. " " .. Card.Choice.Name), Query, 1, true) ~= nil
+			if Card.Button.Visible then
+				local Side = Count % 2
+				Card.Button.Position = Dim2(Side / 2, Side * Gap / 2 + 1, 0, Count // 2 * (CardH + Gap) + 1)
+				Count += 1
+			end
+		end
+		EmptyText.Visible = Count == 0
+		List.CanvasSize = Offset(0, math.ceil(Count / 2) * (CardH + Gap) * Runtime.Scale)
+	end
+	CreateSearchBar(self.Page, Offset(Metrics.Pad + 1, 1), Dim2(1, -Metrics.Pad * 2 - 2, 0, Metrics.InputH - 2), Options.Placeholder or "Search", PlaceCards)
+
+	local function OpenChoices(Card: any)
+		Win:Dialog({ Title = Options.Title, Text = Options.Text, Buttons = {}, Content = function(Body: Frame, Width: number, Handle: any): number
+			local Columns, CellGap = 5, 6
+			local Cell = Floor((Width - CellGap * (Columns - 1)) / Columns)
+			local GridH = math.min(math.ceil(#Card.Choices / Columns), 4) * (Cell + CellGap) - CellGap
+			local Picked, Cells = Card.Choice, {}
+			local Grid = Create("ScrollingFrame", { Position = Offset(0, Metrics.InputH + 10), Size = Offset(Width, GridH), ClipsDescendants = true }, Body)
+			local NoneText = CreateLabel(Grid, { Fg = "InactiveText", Text = "No matches", TextSize = 13 })
+
+			local Close = Create("TextButton", { Position = Offset(Width + 4, Metrics.Pad + 2), Size = Offset(20, 20) }, Body.Parent)
+			local Closing = false
+			local Cross = CreateIcon(Close, "x", 16, function() return Closing and Runtime.Current.Text or Runtime.Current.InactiveText end, nil, { Position = Offset(2, 2) })
+			CanHover(Close, function()
+				Closing = true
+				Cross.Update()
+			end, function()
+				Closing = false
+				Cross.Update()
+			end)
+			Close.MouseButton1Click:Connect(Handle.Close)
+
+			local Confirm = Create("TextButton", {
+				Bg = "Accent", Position = Offset(0, Metrics.InputH + GridH + 20), Size = Offset(Width, 34), Radius = Metrics.Radius,
+			}, Body)
+			CreateIcon(Confirm, "check", 16, "Text", nil, { Position = Offset(10, 9) })
+			CreateLabel(Confirm, { Text = "Confirm selection", TextSize = 13, X = 34, RowH = 34 })
+			local Chosen = CreateLabel(Confirm, { TextSize = 12, X = 140, RowH = 34, Right = 42, Truncate = Enum.TextTruncate.AtEnd })
+			Chosen.TextXAlignment = Enum.TextXAlignment.Right
+			local Small = Create("Frame", { Bg = "Background", BackgroundTransparency = 0.6, Position = Offset(Width - 34, 4), Size = Offset(26, 26), Radius = Metrics.Radius }, Confirm)
+			local SmallIcon = Create("Frame", { Position = Offset(2, 2), Size = Dim2(1, -4, 1, -4) }, Small)
+
+			local function Pick(Choice: any)
+				Picked = Choice
+				SetText(Chosen, Choice.Name)
+				ShowChoice(SmallIcon, Choice)
+				for _, Entry in Cells do Entry.Draw() end
+			end
+			local function PlaceCells(Query: string)
+				local Count = 0
+				for _, Entry in Cells do
+					Entry.Button.Visible = string.find(string.lower(Entry.Choice.Name), Query, 1, true) ~= nil
+					if Entry.Button.Visible then
+						Entry.Button.Position = Offset(Count % Columns * (Cell + CellGap) + 1, Count // Columns * (Cell + CellGap) + 1)
+						Count += 1
+					end
+				end
+				NoneText.Visible = Count == 0
+				Grid.CanvasSize = Offset(0, (math.ceil(Count / Columns) * (Cell + CellGap) - CellGap) * Runtime.Scale)
+			end
+			for Index, Choice in Card.Choices do
+				local Hover = false
+				local Button = Create("TextButton", {
+					Bg = function() return (Hover or Picked == Choice) and Runtime.Current.HoveredElement or Runtime.Current.Element end,
+					Border = function() return Picked == Choice and Runtime.Current.Accent or Runtime.Current.Outline end,
+					Size = Offset(Cell - 2, Cell - 2), Radius = Metrics.WindowRadius,
+				}, Grid)
+				ShowChoice(Create("Frame", { Position = Offset(7, 7), Size = Dim2(1, -14, 1, -14) }, Button), Choice)
+				local Stroke = Button:FindFirstChildOfClass("UIStroke")
+				local function Draw()
+					Refresh(Button, "Fast")
+					Refresh(Stroke, "Fast")
+				end
+				CanHover(Button, function()
+					Hover = true
+					Draw()
+				end, function()
+					Hover = false
+					Draw()
+				end)
+				Button.MouseButton1Click:Connect(function() Pick(Choice) end)
+				Cells[Index] = { Button = Button, Choice = Choice, Draw = Draw }
+			end
+			CreateSearchBar(Body, Offset(1, 1), Offset(Width - 2, Metrics.InputH - 2), "Search", PlaceCells)
+			PlaceCells("")
+			Pick(Picked)
+
+			Handle.Accept = function()
+				Handle.Close()
+				Card:Set(Picked.Id)
+			end
+			Confirm.MouseButton1Click:Connect(Handle.Accept)
+			return Metrics.InputH + GridH + 54
+		end })
+	end
+
+	for Index, Spec in Options.Items do
+		local Card: any = { Name = Spec.Name, Choices = Spec.Choices, Choice = Spec.Choices[1], Value = Spec.Choices[1].Id, Callback = Spec.Callback }
+		Card.Button = Create("TextButton", { Size = Dim2(0.5, -Gap / 2 - 2, 0, CardH - 2), Radius = Metrics.CardRadius, Border = "Outline", BackgroundTransparency = 0 }, List)
+		SetInteractive(Card.Button, "Inline", "Element")
+		local Box = Create("Frame", { Bg = "Element", Position = Offset(7, 7), Size = Offset(38, 38), Radius = Metrics.CardRadius }, Card.Button)
+		local Picture = Create("Frame", { Position = Offset(4, 4), Size = Dim2(1, -8, 1, -8) }, Box)
+		local Title = CreateLabel(Card.Button, { TextSize = 13, X = 56, Y = 9, Right = 30, Truncate = Enum.TextTruncate.AtEnd })
+		CreateLabel(Card.Button, { Text = Spec.Name, X = 56, Y = 26, Right = 30, Fg = "InactiveText", Truncate = Enum.TextTruncate.AtEnd })
+		CreateIcon(Card.Button, "chevron-right", 16, "InactiveText", nil, { AnchorPoint = Vec2(1, 0.5), Position = Dim2(1, -10, 0.5, 0) })
+		function Card:Set(Id: string, Silent: boolean?)
+			for _, Choice in Card.Choices do
+				if Choice.Id == Id then
+					Card.Choice, Card.Value = Choice, Id
+					SetText(Title, Choice.Name)
+					ShowChoice(Picture, Choice == Card.Choices[1] and Spec or Choice)
+					if not Silent then Changed(Card, Id) end
+				end
+			end
+		end
+		Card:Set(Card.Value, true)
+		Card.Button.MouseButton1Click:Connect(function() OpenChoices(Card) end)
+		Register({ Window = Win, Tab = self, Name = Options.Name }, Card, Spec, Card)
+		Object.Cards[Index] = Card
+	end
+	PlaceCards("")
+	return Object
 end
 
 function Window:LoadTheme(Name: string, Silent: boolean?)
