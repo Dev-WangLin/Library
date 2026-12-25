@@ -3444,7 +3444,8 @@ end
 
 function Window:EspTag(Parent: Instance): any
 	local Corners = Create("Frame", { Size = Dim2(1, 0, 1, 0) }, Parent)
-	local Lines, Labels, Fills = {}, {}, {}
+	local Lines, Sides = {}, {}
+	local Tag: any = { Labels = {}, Bars = {}, Rows = {}, Data = {} }
 	for _, X in { 0, 1 } do
 		for _, Y in { 0, 1 } do
 			for _, Size in { Dim2(0.25, 0, 0, 2), Dim2(0, 2, 0.2, 0) } do
@@ -3452,40 +3453,73 @@ function Window:EspTag(Parent: Instance): any
 			end
 		end
 	end
-	local function AddBar(Key: string, X: number, Color: Color3)
-		local Bar = Create("Frame", {
-			BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.5, AnchorPoint = Vec2(1 - X, 0), Position = Dim2(X, X * 10 - 5, 0, 0), Size = Dim2(0, 3, 1, 0),
-		}, Parent)
-		Fills[Key] = Create("Frame", { BackgroundColor3 = Color, BackgroundTransparency = 0, AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar)
+	for Name, Side in {
+		Top = { X = 0, Y = -1, Anchor = Vec2(0.5, 1), Align = "Center" }, Bottom = { X = 0, Y = 1, Anchor = Vec2(0.5, 0), Align = "Center" },
+		Left = { X = -1, Y = 0, Anchor = Vec2(1, 0), Align = "Right" }, Right = { X = 1, Y = 0, Anchor = Vec2(0, 0), Align = "Left" },
+	} do
+		Side.Frame = Create("Frame", { AnchorPoint = Side.Anchor, AutomaticSize = Enum.AutomaticSize.XY }, Parent)
+		Create("UIListLayout", { HorizontalAlignment = Enum.HorizontalAlignment[Side.Align], SortOrder = Enum.SortOrder.LayoutOrder }, Side.Frame)
+		Sides[Name] = Side
 	end
-	local function AddLabel(Key: string, Anchor: Vector2, Position: UDim2, Align: string, Color: Color3)
-		Labels[Key] = Create("TextLabel", {
-			TextColor3 = Color, TextStrokeTransparency = 0.5, TextSize = 12, AnchorPoint = Anchor, Position = Position, Size = Offset(200, 14),
-			TextXAlignment = Enum.TextXAlignment[Align], TextYAlignment = Enum.TextYAlignment.Center,
-		}, Parent)
+	for Key, Color in { Health = Color3.new(1, 1, 1), Armor = Color3.fromRGB(54, 110, 255) } do
+		local Bar = Create("Frame", { BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.5, Visible = false }, Parent)
+		Tag.Bars[Key] = { Frame = Bar, Fill = Create("Frame", { BackgroundColor3 = Color, BackgroundTransparency = 0, AnchorPoint = Vec2(0, 1), Position = Dim2(0, 0, 1, 0) }, Bar) }
 	end
-	AddBar("Armor", 0, Color3.fromRGB(54, 110, 255))
-	AddBar("Health", 1, Color3.new(1, 1, 1))
-	AddLabel("Name", Vec2(0.5, 1), Dim2(0.5, 0, 0, -4), "Center", Color3.new(1, 1, 1))
-	AddLabel("Team", Vec2(1, 0), Dim2(0, -13, 0, 0), "Right", Color3.new(1, 1, 1))
-	AddLabel("Id", Vec2(0, 0), Dim2(1, 13, 0, 0), "Left", Color3.new(1, 1, 1))
-	AddLabel("Distance", Vec2(0.5, 0), Dim2(0.5, 0, 1, 4), "Center", Color3.new(1, 1, 1))
-	AddLabel("Weapon", Vec2(0.5, 0), Dim2(0.5, 0, 1, 18), "Center", Color3.fromRGB(240, 70, 60))
+	for _, Key in { "Name", "Team", "Id", "Distance", "Weapon" } do
+		Tag.Labels[Key] = Create("TextLabel", {
+			TextColor3 = Key == "Weapon" and Color3.fromRGB(240, 70, 60) or Color3.new(1, 1, 1), TextStrokeTransparency = 0.5, TextSize = 12,
+			AutomaticSize = Enum.AutomaticSize.X, Size = Offset(0, 14), TextYAlignment = Enum.TextYAlignment.Center,
+		})
+	end
 
-	local Tag: any = {}
+	function Tag:Refresh()
+		local Data = Tag.Data
+		for Key, Label in Tag.Labels do Label.Visible = Data[Key] ~= nil end
+		for _, Bar in Tag.Bars do Bar.Frame.Visible = false end
+		for Name, Side in Sides do
+			local Gap = 4
+			for _, Key in Tag.Layout[Name].Bars do
+				local Bar = Tag.Bars[Key]
+				if Data[Key] then
+					local Amount = math.clamp(Data[Key], 0, 1)
+					Bar.Frame.Visible = true
+					Bar.Frame.AnchorPoint = Vec2(Side.X < 0 and 1 or 0, Side.Y < 0 and 1 or 0)
+					Bar.Frame.Position = Dim2(Side.X > 0 and 1 or 0, Side.X * (Gap + 1), Side.Y > 0 and 1 or 0, Side.Y * (Gap + 1))
+					Bar.Frame.Size = Side.X ~= 0 and Dim2(0, 3, 1, 0) or Dim2(1, 0, 0, 3)
+					Bar.Fill.Size = Side.X ~= 0 and Dim2(1, 0, Amount, 0) or Dim2(Amount, 0, 1, 0)
+					Gap += 6
+				end
+			end
+			Side.Frame.Position = Dim2(Side.X == 0 and 0.5 or math.max(Side.X, 0), Side.X * Gap, math.max(Side.Y, 0), Side.Y * Gap)
+		end
+	end
 	function Tag:Set(Data: { [string]: any })
+		Tag.Data = Data
 		Corners.Visible = Data.Box == true
 		for _, Line in Lines do Line.BackgroundColor3 = Data.Color end
-		Labels.Team.TextColor3 = Data.Color
-		for Key, Label in Labels do
-			Label.Visible = Data[Key] ~= nil
+		Tag.Labels.Team.TextColor3 = Data.Color
+		for Key, Label in Tag.Labels do
 			if Data[Key] then SetText(Label, Data[Key]) end
 		end
-		Labels.Weapon.Position = Dim2(0.5, 0, 1, Data.Distance and 18 or 4)
-		for Key, Fill in Fills do
-			Fill.Parent.Visible = Data[Key] ~= nil
-			Fill.Size = Dim2(1, 0, math.clamp(Data[Key] or 0, 0, 1), 0)
+		Tag:Refresh()
+	end
+	function Tag:SetLayout(Layout: { [string]: any })
+		Tag.Layout = Layout
+		for _, Label in Tag.Labels do Label.Parent = nil end
+		for Name, Side in Sides do
+			for _, Row in Tag.Rows[Name] or {} do Row:Destroy() end
+			Tag.Rows[Name] = {}
+			for Index, Keys in Layout[Name].Rows do
+				local Row = Create("Frame", { AutomaticSize = Enum.AutomaticSize.XY, LayoutOrder = Index }, Side.Frame)
+				Create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, Row)
+				Tag.Rows[Name][Index] = Row
+				for Order, Key in Keys do
+					Tag.Labels[Key].LayoutOrder = Order
+					Tag.Labels[Key].Parent = Row
+				end
+			end
 		end
+		Tag:Refresh()
 	end
 	return Tag
 end
@@ -3501,11 +3535,23 @@ function Section:EspPreview(Options: { [string]: any }): any
 	local View = Create("ViewportFrame", { Size = Dim2(1, 0, 1, 0), Ambient = Color3.fromRGB(190, 190, 190), LightDirection = Vector3.new(0.4, -0.6, 1) }, Card)
 	local Camera = Create("Camera", { FieldOfView = 10, CFrame = CFrame.lookAt(Vector3.new(0, 0, -3 * (Height - 2) / BoxHeight / math.tan(math.rad(5))), Vector3.zero) }, View)
 	View.CurrentCamera = Camera
-	local Object: any = { Item = Item, Instance = View }
-	local Tag = Win:EspTag(Create("Frame", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), Size = Offset(Floor(BoxHeight * 2 / 3), BoxHeight) }, Card))
+	local Box = Create("Frame", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), Size = Offset(Floor(BoxHeight * 2 / 3), BoxHeight) }, Card)
+	local Skeleton = Create("Path2D", { Color3 = Color3.new(1, 1, 1), Thickness = 1, Visible = false }, Box)
+	local Tag = Win:EspTag(Box)
+	local Marker = Create("Frame", { Bg = "Accent", Visible = false, ZIndex = 3 }, Card)
+	local Grip = Create("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 4 }, Card)
+	local Object: any = { Item = Item, Instance = View, Callback = Options.Callback }
 	local Model
 
-	function Object:Set(Data: { [string]: any }) Tag:Set(Data) end
+	function Object:Set(Layout: { [string]: any }, Silent: boolean?)
+		Object.Value = Layout
+		Tag:SetLayout(Layout)
+		if not Silent then Changed(Object, Layout) end
+	end
+	function Object:Update(Data: { [string]: any })
+		Tag:Set(Data)
+		Skeleton.Visible = Data.Skeleton == true
+	end
 	function Object:SetModel(Character: Model)
 		local Archivable = Character.Archivable
 		Character.Archivable = true
@@ -3537,8 +3583,156 @@ function Section:EspPreview(Options: { [string]: any }): any
 		if Model then Model:Destroy() end
 		Model = Clone
 		Clone.Parent = View
+
+		local Points = {}
+		for _, Name in {
+			"LowerTorso", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftLowerLeg", "LeftUpperLeg", "LowerTorso", "RightUpperLeg", "RightLowerLeg", "RightFoot",
+			"RightLowerLeg", "RightUpperLeg", "LowerTorso", "UpperTorso", "LeftUpperArm", "LeftLowerArm", "LeftHand", "LeftLowerArm", "LeftUpperArm", "UpperTorso",
+			"RightUpperArm", "RightLowerArm", "RightHand", "RightLowerArm", "RightUpperArm", "UpperTorso", "Head",
+		} do
+			local Part = Clone:FindFirstChild(Name)
+			if Part then
+				table.insert(Points, Path2DControlPoint.new(Dim2(0.5 - Part.Position.X / 4, 0, 0.5 - Part.Position.Y / 6, 0)))
+			end
+		end
+		Skeleton:SetControlPoints(Points)
 	end
 
+	local function GetSide(Point: Vector2): (string, number)
+		local Away = Point - Box.AbsolutePosition - Box.AbsoluteSize / 2
+		local X, Y = Away.X / Box.AbsoluteSize.X, Away.Y / Box.AbsoluteSize.Y
+		if math.abs(X) > math.abs(Y) then
+			return X < 0 and "Left" or "Right", (math.abs(X) - 0.5) * Box.AbsoluteSize.X / Runtime.Scale
+		end
+		return Y < 0 and "Top" or "Bottom", (math.abs(Y) - 0.5) * Box.AbsoluteSize.Y / Runtime.Scale
+	end
+	local function Mark(X: number, Y: number, Width: number, Height: number)
+		local Position = (Vec2(X, Y) - Card.AbsolutePosition) / Runtime.Scale
+		Marker.Position, Marker.Size, Marker.Visible = Offset(Position.X - 1, Position.Y - 1), Offset(math.max(Width / Runtime.Scale, 2), math.max(Height / Runtime.Scale, 2)), true
+	end
+	local function FindBarSpot(Layout: any, Point: Vector2): (() -> (), () -> ())
+		local Name, Away = GetSide(Point)
+		local Bars = Layout[Name].Bars
+		local Index, Gap = #Bars + 1, 4
+		for Order, Key in Bars do
+			if Tag.Data[Key] then
+				if Away < Gap + 2.5 then
+					Index = Order
+					break
+				end
+				Gap += 6
+			end
+		end
+		return function(Key: string) table.insert(Bars, Index, Key) end, function()
+			local Position, Size, Shift = Box.AbsolutePosition, Box.AbsoluteSize, (Gap - 1) * Runtime.Scale
+			if Name == "Left" then Mark(Position.X - Shift, Position.Y, 0, Size.Y)
+			elseif Name == "Right" then Mark(Position.X + Size.X + Shift, Position.Y, 0, Size.Y)
+			elseif Name == "Top" then Mark(Position.X, Position.Y - Shift, Size.X, 0)
+			else Mark(Position.X, Position.Y + Size.Y + Shift, Size.X, 0) end
+		end
+	end
+	local function FindLabelSpot(Layout: any, Point: Vector2): ((string) -> (), () -> ())
+		for Name, Rows in Tag.Rows do
+			for Index, Row in Rows do
+				local Start, Size = Row.AbsolutePosition, Row.AbsoluteSize
+				if Size.X > 0 and Point.Y >= Start.Y and Point.Y < Start.Y + Size.Y and Point.X > Start.X - 40 * Runtime.Scale and Point.X < Start.X + Size.X + 40 * Runtime.Scale then
+					local Keys = Layout[Name].Rows[Index]
+					local Spot, X = #Keys + 1, Start.X + Size.X + 3
+					for Order, Key in Keys do
+						local Label = Tag.Labels[Key]
+						local Along = (Point.X - Label.AbsolutePosition.X) / math.max(Label.AbsoluteSize.X, 1)
+						if Label.Visible and Along > 0.25 and Along < 0.75 then
+							local Below = Point.Y > Start.Y + Size.Y / 2
+							return function(Held: string) table.insert(Layout[Name].Rows, Below and Index + 1 or Index, { Held }) end, function()
+								Mark(Label.AbsolutePosition.X, Below and Start.Y + Size.Y or Start.Y, Label.AbsoluteSize.X, 0)
+							end
+						elseif Label.Visible and Along <= 0.25 then
+							Spot, X = Order, Label.AbsolutePosition.X - 3
+							break
+						end
+					end
+					return function(Held: string) table.insert(Keys, Spot, Held) end, function() Mark(X, Start.Y, 0, Size.Y) end
+				end
+			end
+		end
+		local Name = GetSide(Point)
+		local Frame = Tag.Rows[Name][1] and Tag.Rows[Name][1].Parent
+		local Index, Y = #Layout[Name].Rows + 1, nil
+		for Order, Row in Tag.Rows[Name] do
+			if Row.AbsoluteSize.X > 0 then
+				Y = Row.AbsolutePosition.Y + Row.AbsoluteSize.Y
+				if Point.Y < Row.AbsolutePosition.Y then
+					Index, Y = Order, Row.AbsolutePosition.Y
+					break
+				end
+			end
+		end
+		return function(Held: string) table.insert(Layout[Name].Rows, Index, { Held }) end, function()
+			local Position, Size, Width = Box.AbsolutePosition, Box.AbsoluteSize, 40 * Runtime.Scale
+			local X = Name == "Left" and Position.X - Width - 6 or Name == "Right" and Position.X + Size.X + 6 or Position.X + (Size.X - Width) / 2
+			Mark(X, Y or Frame and Frame.AbsolutePosition.Y or Name == "Bottom" and Position.Y + Size.Y + 6 or Name == "Top" and Position.Y - 6 or Position.Y, Width, 0)
+		end
+	end
+	Grip.InputBegan:Connect(function(Input: InputObject)
+		if not IsClick(Input) then return end
+		local Start, Held, Color = GetMousePos(), nil, nil
+		for Key, Label in Tag.Labels do
+			if Label.Parent and Label.Visible and PointInside(Label, Start) then Held, Color = Key, Label.TextColor3 end
+		end
+		for Key, Bar in Tag.Bars do
+			if Bar.Frame.Visible and PointInside(Bar.Frame, Start, 3) then Held, Color = Key, Bar.Fill.BackgroundColor3 end
+		end
+		if not Held then return end
+		local IsBar = Tag.Bars[Held] ~= nil
+		local Layout, Ghost, Drop
+		StartDrag(function(Point: Vector2)
+			if not Ghost then
+				if (Point - Start).Magnitude < 4 then return end
+				Layout = HttpService:JSONDecode(HttpService:JSONEncode(Object.Value))
+				for _, Side in Layout do
+					local At = table.find(Side.Bars, Held)
+					if At then table.remove(Side.Bars, At) end
+					for Index = #Side.Rows, 1, -1 do
+						At = table.find(Side.Rows[Index], Held)
+						if At then table.remove(Side.Rows[Index], At) end
+						if #Side.Rows[Index] == 0 then table.remove(Side.Rows, Index) end
+					end
+				end
+				Tag:SetLayout(Layout)
+				Ghost = Create("TextLabel", {
+					Text = IsBar and Held or Tag.Data[Held], TextColor3 = Color, TextSize = 12, AnchorPoint = Vec2(0.5, 0.5), ZIndex = 5, Radius = Metrics.Radius,
+					BackgroundColor3 = Color, BackgroundTransparency = 0.75, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center,
+				}, Card)
+				Create("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Color }, Ghost)
+				Ghost.Size = Offset(GetTextSize(Ghost).X + 12, 20)
+				return
+			end
+			local Position = (Point - Card.AbsolutePosition) / Runtime.Scale
+			Ghost.Position = Offset(Position.X, Position.Y)
+			Drop, Marker.Visible = nil, false
+			if PointInside(Card, Point) then
+				local Show
+				Drop, Show = (IsBar and FindBarSpot or FindLabelSpot)(Layout, Point)
+				Show()
+			end
+		end, function()
+			if not Ghost then return end
+			Ghost:Destroy()
+			Marker.Visible = false
+			if Drop then
+				Drop(Held)
+				Object:Set(Layout)
+			else
+				Tag:SetLayout(Object.Value)
+			end
+		end)
+	end)
+
+	Object:Set(Options.Default or {
+		Top = { Bars = {}, Rows = { { "Name" } } }, Bottom = { Bars = {}, Rows = { { "Distance" }, { "Weapon" } } },
+		Left = { Bars = { "Armor" }, Rows = { { "Team" } } }, Right = { Bars = { "Health" }, Rows = { { "Id" } } },
+	}, true)
+	Register(self, Object, Options, Item)
 	table.insert(Win.Connections, LocalPlayer.CharacterAppearanceLoaded:Connect(function(Character: Model) Object:SetModel(Character) end))
 	if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then Object:SetModel(LocalPlayer.Character) end
 	return Object
