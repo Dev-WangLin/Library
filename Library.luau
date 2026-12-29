@@ -52,6 +52,14 @@ local Players, UserInputService, RunService, HttpService, Support = (function()
 	return Cloneref(game:GetService("Players")), Cloneref(game:GetService("UserInputService")), Cloneref(game:GetService("RunService")), Cloneref(game:GetService("HttpService")), Support
 end)()
 
+local IsMobile
+if RunService:IsStudio() then
+	IsMobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+else
+	local Ok, Platform = pcall(function() return UserInputService:GetPlatform() end)
+	IsMobile = Ok and (Platform == Enum.Platform.Android or Platform == Enum.Platform.IOS)
+end
+
 local Vec2, Dim2 = Vector2.new, UDim2.new
 local Offset = UDim2.fromOffset
 local RGB = Color3.fromRGB
@@ -214,7 +222,7 @@ local Eps = { number = 0.0015, Color3 = 0.003, UDim2 = 0.4, Vector2 = 0.4 }
 local Runtime = {
 	Current = table.clone(Themes["Immortal Project"]),
 	ThemeName = "Immortal Project",
-	Scale = 1,
+	Scale = IsMobile and 0.8 or 1,
 	Casing = "Normal",
 	FontFamily = Fonts["Builder Sans"],
 	BodyWeight = Enum.FontWeight.Bold,
@@ -4443,7 +4451,7 @@ function Tab:Items(Options: { [string]: any }): any
 	local function PlaceCards(Query: string)
 		local Count = 0
 		for _, Card in Object.Cards do
-			Card.Button.Visible = string.find(string.lower(Card.Name .. " " .. Card.Choice.Name), Query, 1, true) ~= nil
+			Card.Button.Visible = string.find(string.lower(tostring(Card.Name or "") .. " " .. tostring(Card.Choice and Card.Choice.Name or "")), Query, 1, true) ~= nil
 			if Card.Button.Visible then
 				local Side = Count % 2
 				Card.Button.Position = Dim2(Side / 2, Side * Gap / 2 + 1, 0, Count // 2 * (CardH + Gap) + 1)
@@ -6264,6 +6272,29 @@ function Window:CreateHotkeys()
 	self:SetDraggable(Head, Holder)
 end
 
+function Window:CreateHideButton()
+	if not UserInputService.TouchEnabled then return end
+	local Size = 32
+	local Button = Create("Frame", { Bg = "Background", Size = Offset(Size, Size), Radius = Metrics.FloatRadius, Border = "Outline", Active = true, ZIndex = 20 }, self.Host)
+	AddShadow(Button, "Large")
+	local LogoSize = Size - 14
+	table.insert(self.LogoSpots, { Parent = Button, Size = LogoSize, Position = Offset((Size - LogoSize) / 2, (Size - LogoSize) / 2), Icon = CreateLogo(self, Button, LogoSize, Offset((Size - LogoSize) / 2, (Size - LogoSize) / 2)) })
+	self.HideButton = Button
+	Button.InputBegan:Connect(function(Input: InputObject)
+		if not IsClick(Input) then return end
+		local Start, Origin, Moved = GetMousePos(), Button.Position, false
+		StartDrag(function(Point: Vector2)
+			local Delta = (Point - Start) / Runtime.Scale
+			if not Moved and Delta.Magnitude < 6 then return end
+			Moved = true
+			self.Moved[Button] = true
+			Button.Position = self:ClampPos(Button, Origin.X.Offset + Delta.X, Origin.Y.Offset + Delta.Y)
+		end, function()
+			if not Moved then self:Toggle() end
+		end)
+	end)
+end
+
 function Window:UpdateOverlays()
 	local Size = self.Screen.AbsoluteSize / Runtime.Scale
 	if Size.X <= 0 then return end
@@ -6272,6 +6303,7 @@ function Window:UpdateOverlays()
 		self.Watermark.Position = Offset(Floor((Size.X - self.Watermark.Size.X.Offset) / 2), Size.Y - 44)
 	end
 	if self.Hotkeys and not self.Moved[self.Hotkeys] then self.Hotkeys.Position = Offset(14, Floor((Size.Y - 300) / 2)) end
+	if self.HideButton and not self.Moved[self.HideButton] then self.HideButton.Position = Offset(14, Size.Y - 46) end
 	if self.NotifyStack and #self.NotifyStack > 0 then self:PlaceNotifications() end
 end
 
@@ -6304,7 +6336,7 @@ function Window:Destroy()
 	self.Screen:Destroy()
 end
 
-local Immortal = { Themes = Themes, ThemeOrder = ThemeOrder, Metrics = Metrics, Fonts = Fonts }
+local Immortal = { Themes = Themes, ThemeOrder = ThemeOrder, Metrics = Metrics, Fonts = Fonts, IsMobile = IsMobile }
 
 local function GetKeyCount(Map: any): number
 	local Count = 0
@@ -6432,6 +6464,7 @@ function Immortal.new(Options: { [string]: any }?): any
 
 	Win:CreateWatermark(Options)
 	Win:CreateHotkeys()
+	Win:CreateHideButton()
 	Win:CreateKeybindMenu()
 	Win:CreateElementMenu()
 	Win:CreatePicker()
